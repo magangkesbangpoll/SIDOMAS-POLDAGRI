@@ -4,6 +4,7 @@ import { api } from '../api';
 import { Badge, Confirm, DOC_STATUS, Empty, ErrorBox, Modal, Pager, Skeleton, fmtDate, qs, useDebounced, useFetch, useToast } from '../ui';
 import { useAuth } from './Admin';
 import { CategoryManager } from './CategoryManager';
+import { ConfirmPasswordStatus, PasswordChecklist, usePasswordForm } from '../password';
 
 export function AdminsPage() {
   const toast = useToast(); const me = useAuth(); const { data, loading, error, reload } = useFetch<any>('/admin/accounts'); const [form, setForm] = useState<any>(null); const [del, setDel] = useState<any>(null);
@@ -20,9 +21,11 @@ export function AdminsPage() {
   );
 }
 function AdminForm({ item, roles, onClose, onSaved, toast }: any) {
-  const edit = !!item.id; const [f, setF] = useState({ nama: item.nama || '', username: item.username || '', email: item.email || '', role_id: item.role_id || roles[0]?.id || '', status_akun: item.status_akun || 'aktif', password: '' }); const [busy, setBusy] = useState(false);
+  const edit = !!item.id; const [f, setF] = useState({ nama: item.nama || '', username: item.username || '', email: item.email || '', role_id: item.role_id || roles[0]?.id || '', status_akun: item.status_akun || 'aktif', password: '' }); const [confirm, setConfirm] = useState(''); const [busy, setBusy] = useState(false);
   const set = (k: string, v: any) => setF((p) => ({ ...p, [k]: v }));
-  const submit = async (e: React.FormEvent) => { e.preventDefault(); if (busy) return; setBusy(true); try { await api(edit ? `/admin/accounts/${item.id}` : '/admin/accounts', { method: edit ? 'PUT' : 'POST', body: f }); toast('Akun disimpan'); onSaved(); } catch (x: any) { toast(x.message, false); setBusy(false); } };
+  const pw = usePasswordForm(f.password, confirm, [f.username, f.email]);
+  const pwOk = edit ? (!f.password || pw.ready) : pw.ready;
+  const submit = async (e: React.FormEvent) => { e.preventDefault(); if (busy || !pwOk) return; setBusy(true); try { await api(edit ? `/admin/accounts/${item.id}` : '/admin/accounts', { method: edit ? 'PUT' : 'POST', body: f }); toast('Akun disimpan'); onSaved(); } catch (x: any) { toast(x.message, false); setBusy(false); } };
   return (
     <Modal title={edit ? 'Edit Akun Admin' : 'Tambah Akun Admin'} onClose={onClose}>
       <form onSubmit={submit} className="space-y-3">
@@ -31,8 +34,16 @@ function AdminForm({ item, roles, onClose, onSaved, toast }: any) {
         <div><label className="lbl" htmlFor="ae">Email</label><input id="ae" type="email" className="inp" required value={f.email} onChange={(e) => set('email', e.target.value)} /></div>
         <div><label className="lbl" htmlFor="ar">Role</label><select id="ar" className="inp" value={f.role_id} onChange={(e) => set('role_id', e.target.value)}>{roles.map((r: any) => <option key={r.id} value={r.id}>{r.nama_role}</option>)}</select></div>
         {edit && <div><label className="lbl" htmlFor="as">Status akun</label><select id="as" className="inp" value={f.status_akun} onChange={(e) => set('status_akun', e.target.value)}><option value="aktif">Aktif</option><option value="nonaktif">Nonaktif</option></select></div>}
-        <div><label className="lbl" htmlFor="ap">{edit ? 'Reset password (kosongkan jika tidak diubah)' : 'Password awal (min. 8 karakter)'}</label><input id="ap" type="password" className="inp" autoComplete="new-password" required={!edit} value={f.password} onChange={(e) => set('password', e.target.value)} /><p className="mt-1 text-xs text-muted">Pengguna wajib menggantinya saat login pertama.</p></div>
-        <div className="flex justify-end gap-2"><button type="button" className="btn-o" onClick={onClose}>Batal</button><button className="btn-p" disabled={busy}>Simpan</button></div>
+        <div>
+          <label className="lbl" htmlFor="ap">{edit ? 'Reset password (kosongkan jika tidak diubah)' : 'Password awal'}</label>
+          <input id="ap" type="password" className="inp" autoComplete="new-password" required={!edit} value={f.password} onChange={(e) => set('password', e.target.value)} />
+          {!!f.password && <><PasswordChecklist value={f.password} ctx={[f.username, f.email]} />
+            <label className="lbl mt-2" htmlFor="ac">Konfirmasi password</label>
+            <input id="ac" type="password" className="inp" autoComplete="new-password" value={confirm} onChange={(e) => setConfirm(e.target.value)} />
+            <ConfirmPasswordStatus value={f.password} confirm={confirm} /></>}
+          <p className="mt-1 text-xs text-muted">Pengguna wajib menggantinya saat login pertama.</p>
+        </div>
+        <div className="flex justify-end gap-2"><button type="button" className="btn-o" onClick={onClose}>Batal</button><button className="btn-p" disabled={busy || !pwOk}>Simpan</button></div>
       </form>
     </Modal>
   );

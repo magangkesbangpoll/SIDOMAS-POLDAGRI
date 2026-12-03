@@ -1,6 +1,6 @@
 import React, { createContext, useCallback, useContext, useEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
-import { CheckCircle2, ChevronLeft, ChevronRight, CloudUpload, Inbox, Loader2, TriangleAlert, X, XCircle } from 'lucide-react';
+import { CheckCircle2, ChevronLeft, ChevronRight, CloudUpload, ExternalLink, FileText, Inbox, Loader2, TriangleAlert, X, XCircle } from 'lucide-react';
 import { api } from './api';
 import { onLive } from './live';
 
@@ -108,14 +108,35 @@ export function useFetch<T = any>(path: string | null) {
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
   const [tick, setTick] = useState(0);
+  const seq = useRef(0);
   useEffect(() => {
     if (!path) return;
-    let off = false; setLoading(true); setError('');
-    api<T>(path).then((d) => !off && setData(d)).catch((e) => !off && setError(e.message)).finally(() => !off && setLoading(false));
-    return () => { off = true; };
+    const ac = new AbortController();
+    const urut = ++seq.current;
+    setLoading(true); setError('');
+    api<T>(path, { signal: ac.signal })
+      .then((d) => { if (!ac.signal.aborted && urut === seq.current) setData(d); })
+      .catch((e) => { if (!ac.signal.aborted && urut === seq.current && e.name !== 'AbortError') setError(e.message); })
+      .finally(() => { if (!ac.signal.aborted && urut === seq.current) setLoading(false); });
+    return () => { ac.abort(); };
   }, [path, tick]);
-  // Realtime: segarkan diam-diam (tanpa loading) saat server mengabarkan ada perubahan
-  useEffect(() => { if (!path) return; return onLive(() => { api<T>(path).then((d) => setData((o) => (JSON.stringify(o) === JSON.stringify(d) ? o : d))).catch(() => {}); }); }, [path]);
+  // Realtime: segarkan diam-diam (tanpa loading) saat server mengabarkan ada perubahan.
+  // Request lama dibatalkan supaya tidak menghabiskan socket browser.
+  useEffect(() => {
+    if (!path) return;
+    let off = false;
+    let liveCtrl: AbortController | null = null;
+    const offLive = onLive(() => {
+      liveCtrl?.abort();
+      liveCtrl = new AbortController();
+      const urut = ++seq.current;
+      api<T>(path, { signal: liveCtrl!.signal })
+        .then((d) => { if (!off && urut === seq.current) setData((o) => (JSON.stringify(o) === JSON.stringify(d) ? o : d)); })
+        .catch(() => {})
+        .finally(() => { if (!off) setLoading(false); });
+    });
+    return () => { off = true; liveCtrl?.abort(); offLive(); };
+  }, [path]);
   return { data, loading, error, reload: () => setTick((t) => t + 1) };
 }
 
@@ -161,6 +182,8 @@ export function Confirm({ title, text, onYes, onNo, danger }: { title: string; t
 export const qs = (o: Record<string, any>) => new URLSearchParams(Object.entries(o).filter(([, v]) => v !== '' && v != null) as any).toString();
 
 export const DOC_TYPES: [string, string][] = [['sk_pengurusan', 'SK Pengurusan'], ['surat_domisili', 'Surat Keterangan Domisili'], ['program_kerja', 'Program Kerja'], ['badan_hukum', 'Salinan Badan Hukum'], ['skto', 'SKTO']];
+// Legal Standing bukan salah satu dari lima PDF pendaftaran: wajib diunggah hanya setelah status kepemilikan "ya".
+export const LEGAL_DOC: [string, string] = ['legal', 'Legal Standing'];
 export const KEMANTREN = ['Danurejan', 'Gedongtengen', 'Gondokusuman', 'Gondomanan', 'Jetis', 'Kotagede', 'Kraton', 'Mantrijeron', 'Mergangsan', 'Ngampilan', 'Pakualaman', 'Tegalrejo', 'Umbulharjo', 'Wirobrajan'];
 
 // ---------- Tambahan: status validasi, dokumentasi, masa berlaku, Instagram ----------
@@ -194,18 +217,18 @@ export function ExpBadge({ e, full = false }: { e?: Exp; full?: boolean }) {
 
 // Input "Berlaku s/d": pilih tanggal (tanggal, bulan, tahun). Isian teks lama tetap tampil sampai diganti.
 const ISO = /^\d{4}-\d{2}-\d{2}$/;
-export function BerlakuInput({ id, label, value, onChange, span = false }: { id: string; label: string; value: string; onChange: (v: string) => void; span?: boolean }) {
+export function BerlakuInput({ id, label, value, onChange, span = false, bisaUbah = () => true, status = null }: { id: string; label: string; value: string; onChange: (v: string) => void; span?: boolean; bisaUbah?: (k: string) => boolean; status?: any }) {
   // Selalu memakai tanggal. Nilai lama ("Seumur hidup" / teks bebas) tetap bisa dibaca dan diganti,
   // tetapi tidak ada lagi opsi "tanpa batas waktu" di formulir mana pun.
   const legacy = !!value && !ISO.test(value);
   return (
     <div className={span ? 'md:col-span-2' : ''}>
-      <label className="lbl" htmlFor={id}>{label}</label>
+      <label className="lbl" htmlFor={id}>{label}{status}</label>
       {legacy ? (
-        <div><input id={id} className="inp" value={value} onChange={(e) => onChange(e.target.value)} />
-          <p className="mt-1 text-xs text-warn">Nilai lama tanpa tanggal. <button type="button" className="font-semibold underline" onClick={() => onChange('')}>Ganti dengan tanggal</button> agar pengingat kedaluwarsa akurat.</p></div>
+        <div><input id={id} className="inp" value={value} disabled={!bisaUbah(id)} onChange={(e) => onChange(e.target.value)} />
+          <p className="mt-1 text-xs text-warn">Nilai lama tanpa tanggal. {bisaUbah(id) && <button type="button" className="font-semibold underline" onClick={() => onChange('')}>Ganti dengan tanggal</button>} agar pengingat kedaluwarsa akurat.</p></div>
       ) : (
-        <input id={id} type="date" className="inp" value={ISO.test(value) ? value : ''} onChange={(e) => onChange(e.target.value)} />
+        <input id={id} type="date" className="inp" value={ISO.test(value) ? value : ''} disabled={!bisaUbah(id)} onChange={(e) => onChange(e.target.value)} />
       )}
     </div>
   );
@@ -213,12 +236,12 @@ export function BerlakuInput({ id, label, value, onChange, span = false }: { id:
 
 export const MEMBER_FIELDS: [string, string][] = [['anggota_total', 'Jumlah total anggota'], ['anggota_perempuan', 'Jumlah perempuan'], ['anggota_lansia', 'Jumlah lansia'], ['anggota_disabilitas', 'Jumlah disabilitas']];
 // Isian jumlah anggota (angka saja)
-export function MemberInputs({ f, set }: { f: any; set: (k: string, v: any) => void }) {
+export function MemberInputs({ f, set, bisaUbah = () => true }: { f: any; set: (k: string, v: any) => void; bisaUbah?: (k: string) => boolean }) {
   return (
     <>
       {MEMBER_FIELDS.map(([k, l]) => (
         <div key={k}><label className="lbl" htmlFor={k}>{l}</label>
-          <input id={k} type="number" min={0} max={9999999} step={1} inputMode="numeric" className="inp" placeholder="0" value={f[k] ?? ''} onChange={(e) => set(k, e.target.value.replace(/\D/g, ''))} /></div>
+          <input id={k} type="number" min={0} max={9999999} step={1} inputMode="numeric" className="inp" placeholder="0" value={f[k] ?? ''} disabled={!bisaUbah(k)} onChange={(e) => set(k, e.target.value.replace(/\D/g, ''))} /></div>
       ))}
       <p className="text-xs text-muted md:col-span-2">Isi angka saja (tanpa nama anggota). Rincian perempuan, lansia, dan disabilitas boleh saling beririsan, jadi tidak harus berjumlah sama dengan total, tetapi tiap rincian tidak boleh lebih besar dari total.</p>
     </>
@@ -226,20 +249,20 @@ export function MemberInputs({ f, set }: { f: any; set: (k: string, v: any) => v
 }
 
 // Tautan dokumentasi (mis. Google Drive) dan Instagram
-export function LinkInputs({ f, set, ringkas = false, padat = false }: { f: any; set: (k: string, v: any) => void; ringkas?: boolean; padat?: boolean }) {
+export function LinkInputs({ f, set, ringkas = false, padat = false, bisaUbah = () => true }: { f: any; set: (k: string, v: any) => void; ringkas?: boolean; padat?: boolean; bisaUbah?: (k: string) => boolean }) {
   const ops = ringkas ? '' : ' (opsional)'; // ringkas: keterangan sudah ada di judul kategori
   // padat: dipakai formulir publik agar 4 tautan berjejer 2 kolom (bukan 4 baris).
   const span = padat ? '' : 'md:col-span-2';
   return (
     <>
       <div className={span}><label className="lbl" htmlFor="link_dokumentasi">Link dokumentasi kegiatan{ops} <span className="font-normal text-muted">mis. folder Google Drive</span></label>
-        <input id="link_dokumentasi" type="url" className="inp" maxLength={500} placeholder="https://drive.google.com/..." value={f.link_dokumentasi ?? ''} onChange={(e) => set('link_dokumentasi', e.target.value)} /></div>
+        <input id="link_dokumentasi" type="url" className="inp" maxLength={500} placeholder="https://drive.google.com/..." value={f.link_dokumentasi ?? ''} disabled={!bisaUbah('link_dokumentasi')} onChange={(e) => set('link_dokumentasi', e.target.value)} /></div>
       <div className={span}><label className="lbl" htmlFor="link_instagram"><InstagramIcon size={14} className="mr-1 inline text-bad" />Instagram ormas{ops} <span className="font-normal text-muted">tautan atau @username</span></label>
-        <input id="link_instagram" className="inp" maxLength={200} placeholder="@namaormas atau https://instagram.com/namaormas" value={f.link_instagram ?? ''} onChange={(e) => set('link_instagram', e.target.value)} /></div>
+        <input id="link_instagram" className="inp" maxLength={200} placeholder="@namaormas atau https://instagram.com/namaormas" value={f.link_instagram ?? ''} disabled={!bisaUbah('link_instagram')} onChange={(e) => set('link_instagram', e.target.value)} /></div>
       <div className={span}><label className="lbl" htmlFor="link_youtube">Link YouTube ormas{ops}</label>
-        <input id="link_youtube" type="url" className="inp" maxLength={200} placeholder="https://youtube.com/@namaormas" value={f.link_youtube ?? ''} onChange={(e) => set('link_youtube', e.target.value)} /></div>
+        <input id="link_youtube" type="url" className="inp" maxLength={200} placeholder="https://youtube.com/@namaormas" value={f.link_youtube ?? ''} disabled={!bisaUbah('link_youtube')} onChange={(e) => set('link_youtube', e.target.value)} /></div>
       <div className={span}><label className="lbl" htmlFor="link_tiktok">Link TikTok ormas{ops}</label>
-        <input id="link_tiktok" type="url" className="inp" maxLength={200} placeholder="https://tiktok.com/@namaormas" value={f.link_tiktok ?? ''} onChange={(e) => set('link_tiktok', e.target.value)} /></div>
+        <input id="link_tiktok" type="url" className="inp" maxLength={200} placeholder="https://tiktok.com/@namaormas" value={f.link_tiktok ?? ''} disabled={!bisaUbah('link_tiktok')} onChange={(e) => set('link_tiktok', e.target.value)} /></div>
     </>
   );
 }
@@ -256,13 +279,13 @@ export function CompanyProfileGuide({ compact = false }: { compact?: boolean }) 
     </div>
   );
 }
-export function CpChecklist({ value, onChange, ringkas = false }: { value: string; onChange: (v: string) => void; ringkas?: boolean }) {
+export function CpChecklist({ value, onChange, ringkas = false, bisaUbah = () => true, statusOf = () => null }: { value: string; onChange: (v: string) => void; ringkas?: boolean; bisaUbah?: (k: string) => boolean; statusOf?: (k: string) => any }) {
   const sel = new Set(String(value || '').split(',').filter(Boolean));
   const toggle = (k: string) => { const n = new Set(sel); if (n.has(k)) n.delete(k); else n.add(k); onChange(CP_PARTS.map(([x]) => x).filter((x) => n.has(x)).join(',')); };
   return (
     <fieldset className="panel md:col-span-2">
-      <legend className="px-1 text-sm font-semibold">Bagian yang sudah ada di Company Profile Anda{!ringkas && <span className="chip ml-1 !text-[10px] uppercase text-muted">Opsional</span>}</legend>
-      <div className="grid gap-1 sm:grid-cols-2 md:grid-cols-3">{CP_PARTS.map(([k, l]) => <label key={k} className="flex items-center gap-2 text-sm"><input type="checkbox" checked={sel.has(k)} onChange={() => toggle(k)} />{l}</label>)}</div>
+      <legend className="px-1 text-sm font-semibold">Bagian yang sudah ada di Company Profile Anda{!ringkas && <span className="chip ml-1 !text-[10px] uppercase text-muted">Opsional</span>}{statusOf('cp_bagian')}</legend>
+      <div className="grid gap-1 sm:grid-cols-2 md:grid-cols-3">{CP_PARTS.map(([k, l]) => <label key={k} className="flex items-center gap-2 text-sm"><input type="checkbox" checked={sel.has(k)} disabled={!bisaUbah('cp_bagian')} onChange={() => toggle(k)} />{l}</label>)}</div>
       <p className="mt-1 text-xs text-muted">Centang bagian yang sudah dimuat di berkas Company Profile. Centang ini menentukan status kelengkapan.{ringkas && ' Boleh dikosongkan.'}</p>
     </fieldset>
   );
@@ -291,26 +314,66 @@ export function LegalBadge({ status }: { status?: string }) {
   return <span className={`chip chip-dot ${v === 'ya' ? 'text-ok' : v === 'tidak' ? 'text-warn' : 'text-muted'}`}>{legalLabel(v)}</span>;
 }
 // Satu blok form untuk pendaftaran, portal ormas, dan admin. Field dokumen hanya tampil/masuk FormData saat "ya".
-export function LegalStatusFields({ f, set, padat = false }: { f: any; set: (k: string, v: any) => void; padat?: boolean }) {
+export function LegalStatusFields({ f, set, padat = false, bisaUbah = () => true, statusOf = () => null }: { f: any; set: (k: string, v: any) => void; padat?: boolean; bisaUbah?: (k: string) => boolean; statusOf?: (k: string) => any }) {
   const s = String(f.legal_status ?? '').trim().toLowerCase();
+  // Form dikosongkan saat "Tidak memiliki" (Batch 4), tetapi server menyimpan data lama
+  // supaya status bisa dikembalikan ke "Sudah Memiliki" tanpa unggah ulang.
   const choose = (v: string) => { set('legal_status', v); if (v !== 'ya') LEGAL_DOC_KEYS.forEach((k) => set(k, '')); };
   return (
     <>
       <div className={padat ? 'col-span-full' : 'md:col-span-2'}>
-        <label className="lbl" htmlFor="legal_status">Apakah sudah memiliki Legal Standing?</label>
-        <select id="legal_status" className="inp" required value={s} onChange={(e) => choose(e.target.value)}>
+        <label className="lbl" htmlFor="legal_status">Apakah sudah memiliki Legal Standing?{statusOf('legal_status')}</label>
+        <select id="legal_status" className="inp" required value={s} disabled={!bisaUbah('legal_status')} onChange={(e) => choose(e.target.value)}>
           {LEGAL_STATUS.map(([v, l]) => <option key={v} value={v}>{l}</option>)}
         </select>
-        {s === 'tidak' && <p className="note-warn mt-2 !text-xs"><b>Anda Tidak Bisa Mengisi Karena Tidak Memiliki Legal Standing.</b> Status ini tetap tersimpan di database dan tetap dapat dilihat admin. Field dokumen sengaja dikosongkan.</p>}
+        {s === 'tidak' && <p className="note-warn mt-2 !text-xs"><b>Anda Tidak Bisa Mengisi Karena Tidak Memiliki Legal Standing.</b> Status ini tetap tersimpan di database dan dapat dilihat admin. Field dokumen disembunyikan; data lama tidak dihapus, tetapi status <b>Belum Memiliki</b> belum dihitung lengkap pada persentase profil.</p>}
         {s === '' && <p className="note-info mt-2 !text-xs">Pilih <b>Ya</b> jika ormas memiliki Legal Standing, atau <b>Tidak memiliki</b> jika memang belum memilikinya. Jawaban tetap tersimpan walau field dokumen tidak diisi.</p>}
       </div>
       {s === 'ya' && <>
-        <div><label className="lbl" htmlFor="legal_jenis">Jenis Legal Standing</label><input id="legal_jenis" className="inp" maxLength={100} placeholder="Mis. Akta Notaris / SK Kemenkumham" value={f.legal_jenis ?? ''} onChange={(e) => set('legal_jenis', e.target.value)} /></div>
-        <div><label className="lbl" htmlFor="nomor_sk">Nomor Legal Standing</label><input id="nomor_sk" className="inp" maxLength={100} placeholder="Nomor dokumen / SK" value={f.nomor_sk ?? ''} onChange={(e) => set('nomor_sk', e.target.value)} /></div>
-        <div><label className="lbl" htmlFor="legal_tahun">Tahun</label><input id="legal_tahun" className="inp" inputMode="numeric" maxLength={4} placeholder="2021" value={f.legal_tahun ?? ''} onChange={(e) => set('legal_tahun', e.target.value.replace(/\D/g, '').slice(0, 4))} /></div>
-        <BerlakuInput id="legal_berlaku_sd" label="Berlaku Sampai" value={f.legal_berlaku_sd ?? ''} onChange={(v) => set('legal_berlaku_sd', v)} />
+        <div><label className="lbl" htmlFor="legal_jenis">Jenis Legal Standing{statusOf('legal_jenis')}</label><input id="legal_jenis" className="inp" maxLength={100} placeholder="Mis. Akta Notaris / SK Kemenkumham" value={f.legal_jenis ?? ''} disabled={!bisaUbah('legal_jenis')} onChange={(e) => set('legal_jenis', e.target.value)} /></div>
+        <div><label className="lbl" htmlFor="nomor_sk">Nomor Legal Standing{statusOf('nomor_sk')}</label><input id="nomor_sk" className="inp" maxLength={100} placeholder="Nomor dokumen / SK" value={f.nomor_sk ?? ''} disabled={!bisaUbah('nomor_sk')} onChange={(e) => set('nomor_sk', e.target.value)} /></div>
+        <div><label className="lbl" htmlFor="legal_tahun">Tahun{statusOf('legal_tahun')}</label><input id="legal_tahun" className="inp" inputMode="numeric" maxLength={4} placeholder="2021" value={f.legal_tahun ?? ''} disabled={!bisaUbah('legal_tahun')} onChange={(e) => set('legal_tahun', e.target.value.replace(/\D/g, '').slice(0, 4))} /></div>
+        <BerlakuInput id="legal_berlaku_sd" label="Berlaku Sampai" value={f.legal_berlaku_sd ?? ''} onChange={(v) => set('legal_berlaku_sd', v)} bisaUbah={bisaUbah} status={statusOf('legal_berlaku_sd')} />
       </>}
     </>
+  );
+}
+
+export const legalVerifikasiLabel = (s?: string, pending?: boolean) => {
+  if (s === 'perlu_perbaikan') return 'Perlu Perbaikan';
+  // Berkas live yang sudah terverifikasi - termasuk dokumen pendaftaran yang disetujui admin -
+  // tidak boleh tampil "menunggu verifikasi".
+  if (!pending && (s === 'terverifikasi' || !s)) return 'Terverifikasi';
+  return 'Menunggu Verifikasi';
+};
+
+// Unggahan Legal Standing. Dipakai portal dan admin: setelah status kepemilikan "ya",
+// berkas wajib diunggah, tetapi tidak pernah langsung terverifikasi.
+export function LegalDocField({ dokumen, selected, onPick, onRemove, maxMb, readUrl }: {
+  dokumen?: any; selected?: File | null; onPick: (f: File) => void; onRemove?: () => void; maxMb: number; readUrl?: (id: number) => string;
+}) {
+  const [view, setView] = useState(false);
+  const status = legalVerifikasiLabel(dokumen?.status_verifikasi, !!dokumen?.pending);
+  const bisaGanti = !dokumen || !dokumen.pending || dokumen.status_verifikasi === 'perlu_perbaikan';
+  const keteranganGanti = !dokumen ? 'Belum diunggah.'
+    : bisaGanti ? 'Pilih PDF lain untuk mengusulkan versi baru (berkas resmi tetap dipakai sampai disetujui admin).'
+      : 'Masih menunggu verifikasi admin, belum bisa diganti.';
+  const tone = status === 'Terverifikasi' ? 'text-ok' : status === 'Perlu Perbaikan' ? 'text-bad' : status === 'Menunggu Verifikasi' ? 'text-warn' : 'text-muted';
+  return (
+    <div className="drop md:col-span-2">
+      <label className="lbl" htmlFor="f_legal">File PDF Legal Standing</label>
+      <input id="f_legal" type="file" accept="application/pdf" className="w-full text-xs" disabled={!bisaGanti}
+        onChange={(e) => { const x = e.target.files?.[0]; e.target.value = ''; if (!x || !bisaGanti) return; if (!docTypeOk(LEGAL_DOC[0], x)) return; if (x.size > maxMb * 1048576) return; onPick(x); }} />
+      <p className="mt-1 text-xs text-muted">
+        {selected ? <>Akan diunggah: <b>{selected.name}</b> ({fmtSize(selected.size)}). Setelah disimpan, statusnya otomatis <b className="text-warn">Menunggu Verifikasi</b>.{onRemove && <button type="button" className="ml-2 text-bad underline" onClick={onRemove}>batal</button>}</>
+          : dokumen ? <>Tersimpan: {dokumen.nama_file}{dokumen.ukuran_file ? ` (${fmtSize(dokumen.ukuran_file)})` : ''} · <b className={tone}>{status}</b>. {keteranganGanti}</>
+            : 'Belum diunggah. Status "sudah memiliki" tidak otomatis membuat dokumen ini terverifikasi.'}
+      </p>
+      {dokumen?.status_verifikasi === 'perlu_perbaikan' && (dokumen.catatan_verifikasi || dokumen.catatan) && <p className="note-bad mt-1 !text-xs"><b>Perlu perbaikan:</b> {dokumen.catatan_verifikasi || dokumen.catatan}</p>}
+      {dokumen?.id && readUrl && <button type="button" className="txt-link mt-1 text-xs" onClick={() => setView((v) => !v)}><ExternalLink size={12} className="mr-1 inline" />{view ? 'Tutup PDF' : 'Lihat PDF tersimpan'}</button>}
+      {view && dokumen?.id && readUrl && <iframe title="Legal Standing" src={readUrl(dokumen.id)} className="mt-2 h-[50vh] w-full rounded-xl border border-line bg-white" />}
+      <p className="mt-1 flex items-center gap-1 text-[11px] text-muted"><FileText size={12} /> PDF maks. {maxMb} MB. Unggahan admin juga menunggu verifikasi sebelum tampil sebagai <b>Terverifikasi</b>.</p>
+    </div>
   );
 }
 
@@ -331,8 +394,16 @@ export function LaporanBadge({ status }: { status?: string }) {
   const tone = s === 'selesai' ? 'text-ok' : s === 'dikirim' ? 'text-info' : s === 'revisi' ? 'text-bad' : s === 'draft' ? 'text-warn' : 'text-muted';
   return <span className={`chip chip-dot ${tone}`}>{labelLaporan(s)}</span>;
 }
+export const VERIFIKASI_DOK_LABEL: Record<string, string> = {
+  disetujui: 'Disetujui', perlu_perbaikan: 'Perlu Perbaikan', menunggu: 'Menunggu Verifikasi',
+  menunggu_ulang: 'Menunggu Verifikasi Ulang', belum_diunggah: 'Belum Diunggah',
+};
+export const labelVerifikasiDokumen = (s?: string) => VERIFIKASI_DOK_LABEL[String(s || '')] || String(s || '');
 export function DokumenStatusBadge({ status }: { status?: string }) {
   const s = String(status || '');
-  const tone = s === 'Kedaluwarsa' ? 'text-bad' : s === 'Segera Diperbarui' || s === 'Akan Berakhir' ? 'text-warn' : s === 'Aktif' ? 'text-ok' : 'text-muted';
-  return <span className={`chip chip-dot ${tone}`}>{s || '-'}</span>;
+  const label = labelVerifikasiDokumen(s);
+  const tone = ['Kedaluwarsa', 'Perlu Perbaikan', 'perlu_perbaikan'].includes(s) ? 'text-bad'
+    : ['Segera Diperbarui', 'Akan Berakhir', 'Menunggu Verifikasi', 'menunggu', 'menunggu_ulang'].includes(s) ? 'text-warn'
+      : ['Aktif', 'Disetujui', 'disetujui'].includes(s) ? 'text-ok' : 'text-muted';
+  return <span className={`chip chip-dot ${tone}`}>{label || '-'}</span>;
 }

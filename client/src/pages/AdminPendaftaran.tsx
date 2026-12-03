@@ -5,6 +5,33 @@ import { Empty, ErrorBox, LegalBadge, Modal, WorkProgress, fmtDate, fmtSize, use
 
 const warnaStatus = (s: string) => (s === 'disetujui' ? 'text-ok' : s === 'ditolak' || s === 'hangus' ? 'text-bad' : 'text-warn');
 
+// Field yang boleh dikosongkan pada formulir pendaftaran. Field wajib sengaja tidak masuk daftar ini.
+// `telepon_ormas` dan rincian legal tidak ber-atribut required di form/server, jadi ikut diperlakukan opsional.
+const OPSIONAL_DATA = new Set([
+  'telepon_ormas',
+  'legal_jenis', 'nomor_sk', 'legal_tahun', 'legal_berlaku_sd',
+  'link_dokumentasi', 'link_instagram', 'link_youtube', 'link_tiktok',
+  'cp_bagian',
+]);
+const OPSIONAL_DOK = new Set([
+  'sk_pengurusan', 'surat_domisili', 'program_kerja', 'badan_hukum', 'skto', 'dokumentasi',
+]);
+// null, undefined, string kosong/spasi, dan daftar yang hanya berisi pemisah dianggap tidak diisi.
+const adaIsi = (v: any): boolean => {
+  if (v == null) return false;
+  if (Array.isArray(v)) return v.some(adaIsi);
+  if (typeof v === 'object') return Object.values(v).some(adaIsi);
+  const s = String(v).trim();
+  return !!s && s.replace(/,/g, '').trim() !== '';
+};
+// Item verifikasi yang kosong disembunyikan dari tampilan, tetapi tetap ada di payload ACC/revisi.
+const itemOpsionalKosong = (it: any) => {
+  const k = String(it?.key || '');
+  if (k.startsWith('dok:')) return OPSIONAL_DOK.has(k.slice(4)) && !adaIsi(it?.nilai);
+  return OPSIONAL_DATA.has(k) && !adaIsi(it?.nilai);
+};
+const itemTerlihat = (it: any) => !itemOpsionalKosong(it);
+
 export function PendaftaranPage() {
   const toast = useToast();
   const { data, error, reload } = useFetch<any[]>('/admin/pendaftaran');
@@ -21,7 +48,8 @@ export function PendaftaranPage() {
   const approve = async (p: any, items?: { key: string; status: string; catatan: string }[]) => {
     if (busy) return; setBusy(p.id); setProgress(p.nama_ormas);
     try {
-      const r = await api('/admin/pendaftaran/' + p.id + '/approve', { method: 'POST', body: { kategori_nama: kat[p.id] ?? p.kategori_nama, items } });
+      const r = await api('/admin/pendaftaran/' + p.id + '/approve', { method: 'POST', body: { kategori_nama: kat[p.id] ?? p.kategori_nama, items }, timeoutMs: 300000 });
+      if (r?.warning) toast(r.warning, false);
       setCred({ nama: p.nama_ormas, ...r }); reload();
     } catch (x: any) { toast(x.message, false); }
     finally { setBusy(0); setProgress(''); }
@@ -48,7 +76,7 @@ export function PendaftaranPage() {
     setBusy(review.id); setProgress(review.nama_ormas);
     try {
       const items = Object.entries(reviewItems).map(([key, v]) => ({ key, status: v.status, catatan: v.status === 'revisi' ? v.catatan : '' }));
-      const r = await api<any>('/admin/pendaftaran/' + review.id + '/kembalikan', { method: 'POST', body: { catatan, items } });
+      const r = await api<any>('/admin/pendaftaran/' + review.id + '/kembalikan', { method: 'POST', body: { catatan, items }, timeoutMs: 300000 });
       toast(`Dikembalikan. Batas revisi ${fmtDate(r.batas_revisi)}`);
       setReview(null); reload();
     } catch (x: any) { toast(x.message, false); }
@@ -70,7 +98,10 @@ export function PendaftaranPage() {
     if (status === 'revisi') return 'btn-d py-1 text-xs';
     return 'btn-o py-1 text-xs !border-gold/60 !bg-gold/10';
   };
-  const semuaTerverifikasi = !!review?.items?.length && review.items.every((it: any) => reviewItems[it.key]?.status === 'terverifikasi');
+  // Item opsional kosong tidak ditampilkan, jadi tidak boleh mengunci tombol Setujui.
+  // Payload ACC tetap berisi SEMUA item, termasuk yang disembunyikan.
+  const itemsTerlihat = (review?.items || []).filter(itemTerlihat);
+  const semuaTerverifikasi = !!itemsTerlihat.length && itemsTerlihat.every((it: any) => reviewItems[it.key]?.status === 'terverifikasi');
   const setujuiDariReview = async () => {
     if (!review || !semuaTerverifikasi) return;
     const items = (review.items || []).map((it: any) => ({ key: it.key, status: 'terverifikasi', catatan: '' }));
@@ -109,13 +140,14 @@ export function PendaftaranPage() {
           </div>
           {p.status === 'dikembalikan' && <p className="text-xs text-warn">Dikembalikan {fmtDate(p.tanggal_dikembalikan)} · batas revisi <b>{fmtDate(p.batas_revisi)}</b> · revisi ke-{p.revisi_count}</p>}
           {p.status === 'hangus' && <p className="text-xs text-bad">Batas revisi {fmtDate(p.batas_revisi)} terlampaui. Pengajuan hangus; admin masih dapat memberi izin khusus.</p>}
+          {p.status === 'ditolak' && <p className="text-xs text-warn">Pendaftaran ini ditolak. Bila salah tolak, buka <b>Periksa &amp; setujui</b>, tandai semua item <b>Terverifikasi</b>, lalu <b>Setujui pendaftaran ormas</b>. Berkas masih tersimpan.</p>}
           <dl className="grid gap-x-6 gap-y-1 text-sm md:grid-cols-2">
-            {([['Ketua', p.data.nama_ketua], ['Telepon pribadi ketua', p.data.nomor_whatsapp_ketua], ['Telepon ormas', p.data.telepon_ormas], ['Email', p.data.email_ormas], ['Bentuk', p.data.bentuk], ['Kemantren', p.data.kemantren], ['Bidang kegiatan', p.data.bidang_kegiatan], ['Alamat', p.data.alamat], ['Legal standing', <LegalBadge status={p.data.legal_status} />], ['Detail legal', p.data.legal_status === 'ya' ? [p.data.legal_jenis, p.data.nomor_sk, p.data.legal_tahun && `Tahun ${p.data.legal_tahun}`, p.data.legal_berlaku_sd && `s/d ${p.data.legal_berlaku_sd}`].filter(Boolean).join(' · ') : ''], ['Jumlah anggota', p.data.anggota_total]] as [string, any][]).filter(([, v]) => v !== '' && v != null).map(([k, v]) => <div key={k}><dt className="inline font-semibold text-muted">{k}: </dt><dd className="inline">{v}</dd></div>)}
+            {([['Ketua', p.data.nama_ketua], ['Telepon pribadi ketua', p.data.nomor_whatsapp_ketua], ['Telepon ormas', p.data.telepon_ormas], ['Email', p.data.email_ormas], ['Bentuk', p.data.bentuk], ['Kemantren', p.data.kemantren], ['Bidang kegiatan', p.data.bidang_kegiatan], ['Alamat', p.data.alamat], ['Legal standing', <LegalBadge status={p.data.legal_status} />], ['Detail legal', p.data.legal_status === 'ya' ? [p.data.legal_jenis, p.data.nomor_sk, p.data.legal_tahun && `Tahun ${p.data.legal_tahun}`, p.data.legal_berlaku_sd && `s/d ${p.data.legal_berlaku_sd}`].filter(Boolean).join(' · ') : ''], ['Jumlah anggota', p.data.anggota_total]] as [string, any][]).filter(([, v]) => adaIsi(v)).map(([k, v]) => <div key={k}><dt className="inline font-semibold text-muted">{k}: </dt><dd className="inline">{v}</dd></div>)}
           </dl>
           {p.docs.length > 0 && <div className="flex flex-wrap gap-2 text-xs">{p.docs.map((d: any) => <a key={d.id} className="btn-o" target="_blank" rel="noreferrer" href={`/api/admin/pendaftaran/${p.id}/dok/${d.id}`}>{d.jenis === 'dokumentasi' ? 'Laporan Kegiatan Tahunan' : d.jenis.replace(/_/g, ' ')} ({fmtSize(d.ukuran)})</a>)}</div>}
           {p.catatan && <p className="text-sm text-bad">Catatan: {p.catatan}</p>}
           <div className="flex flex-wrap items-end gap-2 border-t border-line pt-3">
-            <button className="btn-o" disabled={!!busy} onClick={() => bukaReview(p)}><Eye size={15} /> Periksa item</button>
+            <button className="btn-o" disabled={!!busy} onClick={() => bukaReview(p)}>{p.status === 'ditolak' ? <><CheckCircle2 size={15} /> Periksa &amp; setujui</> : <><Eye size={15} /> Periksa item</>}</button>
             <button className="btn-o" disabled={!!busy} onClick={() => kirimOtp(p, 'email')}><Mail size={15} /> OTP Email</button>
             <button className="btn-o" disabled={!!busy} onClick={() => kirimOtp(p, 'wa')}><MessageCircle size={15} /> OTP WA</button>
             {p.status === 'hangus' && <button className="btn-g" disabled={!!busy} onClick={() => izinKhusus(p)}><RotateCcw size={15} /> Izin khusus</button>}
@@ -135,13 +167,14 @@ export function PendaftaranPage() {
         <Modal title={`Periksa item — ${review.nama_ormas}`} wide onClose={() => setReview(null)}>
           <div className="space-y-4 text-sm">
             <p className="note-info"><ClipboardCheck size={15} className="mr-1 inline" /> Tandai item yang sudah benar sebagai <b>Terverifikasi</b>, atau beri tanda <b>Perlu revisi</b> disertai catatan. Bila <b>semua item terverifikasi</b>, tombol berubah menjadi <b>Setujui pendaftaran ormas</b>: berkas langsung diunggah ke Google Drive dan data ormas tampil di katalog. Item yang perlu revisi dibuka kembali maksimal 30 hari.</p>
+            {(review.status === 'dikembalikan' || review.status === 'ditolak') && <p className="note-warn">{review.status === 'ditolak' ? 'Pendaftaran ini sudah ditolak.' : 'Pendaftaran ini sedang dalam masa revisi.'} Bila tombol tolak/kembalikan terlanjur diklik, tandai semua item sebagai <b>Terverifikasi</b> lalu gunakan tombol <b>Setujui pendaftaran ormas</b> untuk mengoreksi langsung dari sisi admin. Ormas tidak perlu mengirim revisi dulu.</p>}
             <div className="max-h-[45vh] space-y-2 overflow-y-auto pr-1">
-              {(review.items || []).map((it: any) => {
+              {itemsTerlihat.map((it: any) => {
                 const v = reviewItems[it.key] || { status: it.status || 'pending', catatan: it.catatan || '' };
                 return (
                   <div key={it.key} className="rounded-xl border border-line p-3">
                     <div className="flex flex-wrap items-start justify-between gap-2">
-                      <div><p className="font-semibold text-ink">{it.label}</p><p className="break-words text-xs text-muted">{it.nilai || '-'}</p></div>
+                      <div><p className="font-semibold text-ink">{it.label}</p><p className="break-words text-xs text-muted">{it.nilai}</p></div>
                       {(urlBerkasReview(it) || it.url) && <a className="btn-o py-1 text-xs" href={urlBerkasReview(it) || `${it.url}?dl=1`} target="_blank" rel="noreferrer">Lihat berkas</a>}
                     </div>
                     <div className="mt-2">

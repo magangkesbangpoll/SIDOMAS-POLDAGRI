@@ -18,9 +18,10 @@ import { db, DATA_DIR, SECRET, PERMS, getSetting as S, setSetting } from './db.j
 import { driveOn, driveUpload, driveDownload, driveDelete, driveOrganize, driveEnsureFolder, driveDeleteFolder } from './drive.js';
 import { backupDb } from './backup.js';
 import { setupFitur, notify, withExpiry, expiryInfo, dokKedaluwarsa, cekKedaluwarsa } from './fitur.js';
-import { setupBatch, normalizeLegal, maskPhone, legalStats, laporanStats, notifOrmas, cekPengingatOrmas, LEGAL_STATUS } from './batch.js';
-import { createHardening, passwordError, PW_MSG } from './hardening.js';
+import { setupBatch, normalizeLegal, maskPhone, legalStats, laporanStats, notifOrmas, cekPengingatOrmas, LEGAL_STATUS, LEGAL_DOC, statusLegal, verifikasiDokumenOf, verifikasiOrmasOf, DOK_VERIF_LABEL } from './batch.js';
+import { createHardening, passwordError, PW_MSG, PW_POLICY } from './hardening.js';
 import { setupTracking, cekTracking, terbitkanAkses, siapkanItemPendaftaran, catatRiwayat, statusLabel } from './tracking.js';
+import { catatCatatanAdmin, catatRiwayatDokumen, riwayatDokumenOf, backfillCatatan, setupCatatan, SUMBER_CATATAN } from './catatan.js';
 
 try { dns.setDefaultResultOrder?.('ipv4first'); } catch {} // jaringan dengan IPv6 bermasalah tidak membuat koneksi ke Gmail/Drive macet
 
@@ -41,10 +42,12 @@ const PORT = +process.env.PORT || 3001;
 const now = () => new Date().toISOString();
 const today = () => new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Jakarta' }).format(new Date());
 // Lima dokumen wajib + laporan kegiatan tahunan (opsional; kunci internal tetap 'dokumentasi')
-const DOC_TYPES = { sk_pengurusan: 'SK Pengurusan', surat_domisili: 'Surat Keterangan Domisili', program_kerja: 'Program Kerja', badan_hukum: 'Salinan Badan Hukum', skto: 'SKTO', dokumentasi: 'Laporan Kegiatan Tahunan', adart: 'AD/ART', company_profile: 'Company Profile' };
+// Legal Standing punya slot tersendiri: wajib setelah status kepemilikan = ya, tetapi tidak
+// termasuk lima berkas yang dipakai saat menyetujui pendaftaran (alur Batch 4-10 tetap sama).
+const DOC_TYPES = { sk_pengurusan: 'SK Pengurusan', surat_domisili: 'Surat Keterangan Domisili', program_kerja: 'Program Kerja', badan_hukum: 'Salinan Badan Hukum', skto: 'SKTO', legal: 'Legal Standing', dokumentasi: 'Laporan Kegiatan Tahunan', adart: 'AD/ART', company_profile: 'Company Profile' };
 // Dokumen opsional: laporan tahunan, AD/ART, dan Company Profile (PDF/PPT/PPTX)
 const OPT_DOCS = ['dokumentasi', 'adart', 'company_profile'];
-const REQ_DOCS = Object.keys(DOC_TYPES).filter((k) => !OPT_DOCS.includes(k));
+const REQ_DOCS = Object.keys(DOC_TYPES).filter((k) => !OPT_DOCS.includes(k) && k !== LEGAL_DOC);
 const PPT_MIME = ['application/vnd.ms-powerpoint', 'application/vnd.openxmlformats-officedocument.presentationml.presentation'];
 const docMime = (jenis, nama) => (jenis !== 'company_profile' ? 'application/pdf' : /\.pptx$/i.test(nama) ? PPT_MIME[1] : /\.ppt$/i.test(nama) ? PPT_MIME[0] : 'application/pdf');
 // Batch 9: tidak ada lagi PDF "terkunci"; semua dokumen ormas yang dipublikasikan terbuka di katalog.
@@ -70,6 +73,17 @@ const PENDING = path.join(DATA_DIR, 'pending'); // berkas kiriman ormas yang men
 // ---------- Generator akun portal ormas (autentikasi utama, BUKAN password harian) ----------
 const ALPHA = 'abcdefghjkmnpqrstuvwxyzABCDEFGHJKMNPQRSTUVWXYZ23456789';
 const rnd = (n) => Array.from({ length: n }, () => ALPHA[crypto.randomInt(ALPHA.length)]).join('');
+// Kata sandi awal yang dibuat sistem juga harus memenuhi kebijakan yang sama dengan input admin/ormas.
+const generatedPassword = () => {
+  const ambil = (s) => s[crypto.randomInt(s.length)];
+  for (let attempt = 0; attempt < 20; attempt++) {
+    const chars = [ambil('abcdefghjkmnpqrstuvwxyz'), ambil('ABCDEFGHJKMNPQRSTUVWXYZ'), ambil('23456789'), ambil('!@#$%'), ...rnd(6).split('')];
+    for (let i = chars.length - 1; i > 0; i--) { const j = crypto.randomInt(i + 1); [chars[i], chars[j]] = [chars[j], chars[i]]; }
+    const p = chars.join('');
+    if (!passwordError(p)) return p;
+  }
+  return `${rnd(9)}!`; // jaring pengaman: tetap memenuhi aturan panjang/simbol
+};
 const DUMMY_HASH = bcrypt.hashSync('dummy', 8);
 
 // ---------- Log ----------
@@ -100,7 +114,7 @@ const auth = (perm, allowMust = false) => (req, res, next) => {
   if (perm && !a.perms.includes(perm)) return res.status(403).json({ error: 'Anda tidak memiliki izin untuk tindakan ini' });
   req.admin = a; next();
 };
-// Aturan password: minimal 10 karakter, huruf besar + kecil + angka, tanpa pola umum, dan tidak memuat username/email (ctx)
+// Aturan password (Batch 16): kebijakan tunggal di hardening.js, juga dikirim ke browser lewat API.
 const validPassword = (p, ctx = []) => passwordError(p, ctx) === null;
 function setAdminCookie(res, a) {
   const mins = +S('session_minutes') || 120;
@@ -155,12 +169,129 @@ function organizeOrmas(id) {
   if (!ids.length) return;
   driveOrganize(o.kode_ormas, o.nama_ormas, ids).catch((e) => console.error(`Gagal merapikan folder Drive ${o.kode_ormas}:`, e.message));
 }
-const ensureOrmasFolder = async (kode, nama) => {
+
+// --- Jaring pengaman Drive --------------------------------------------------
+// Approval memakai batas waktu pendek supaya admin tidak menunggu lama. Bila satu
+// berkas (mis. Company Profile 7 MB) melewati batas itu, berkas disimpan lokal.
+// Fungsi ini mencoba mengunggah ulang berkas resmi yang masih lokal ke Drive,
+// lalu memperbarui storage_key. Aman dijalankan berulang karena clientKey stabil.
+const sinkronAktif = new Set();
+const kunciSinkronDok = (o, d) => {
+  // Pakai clientKey yang sama dengan proses pendaftaran bila ada, supaya upload
+  // yang sebelumnya sempat timeout tidak menghasilkan berkas ganda.
+  const p = db.prepare(`select p.id pid,pd.id did from pendaftaran_dokumen pd join pendaftaran_ormas p on p.id=pd.pendaftaran_id
+    where p.ormas_id=? and pd.jenis=? and (pd.local_key=? or pd.storage_key=?) order by pd.id desc limit 1`)
+    .get(o.id, d.jenis_dokumen, d.storage_key, d.storage_key);
+  return p ? `pendaftaran:${p.pid}:dok:${p.did}` : `${o.kode_ormas}:${d.jenis_dokumen}:${path.basename(String(d.storage_key))}`;
+};
+const kunciSinkronLogo = (o) => {
+  const p = db.prepare('select id from pendaftaran_ormas where ormas_id=? and (logo_local_key=? or logo_key=?) order by id desc limit 1')
+    .get(o.id, o.logo_key, o.logo_key);
+  return p ? `pendaftaran:${p.id}:logo` : `${o.kode_ormas}:logo:${path.basename(String(o.logo_key))}`;
+};
+async function sinkronkanSatuOrmas(o, hasil) {
+  for (const d of db.prepare("select * from dokumen_ormas where ormas_id=? and pending=0 and storage_key is not null and storage_key<>'' and storage_key not like 'gd:%'").all(o.id)) {
+    const src = path.join(FILES, path.basename(String(d.storage_key)));
+    if (!fs.existsSync(src)) continue;
+    try {
+      const id = await driveUpload(src, `${dokLabel(d.jenis_dokumen)} - ${d.nama_file}`, {
+        kind: 'pdf', mime: docMime(d.jenis_dokumen, d.nama_file), kode: o.kode_ormas, nama: o.nama_ormas,
+        clientKey: kunciSinkronDok(o, d),
+      });
+      const key = 'gd:' + id;
+      db.prepare('update dokumen_ormas set storage_key=? where id=?').run(key, d.id);
+      fs.rmSync(src, { force: true });
+      hasil.diunggah += 1;
+      console.log(`[Drive] Sinkron ${o.kode_ormas}: ${dokLabel(d.jenis_dokumen)} berhasil diunggah ke Drive.`);
+    } catch (e) {
+      hasil.gagal += 1;
+      console.error(`[Drive] Sinkron ${o.kode_ormas}: ${dokLabel(d.jenis_dokumen)} gagal:`, e.message);
+    }
+  }
+  if (o.logo_key && !isDrive(o.logo_key)) {
+    const src = path.join(LOGOS, path.basename(String(o.logo_key)));
+    if (fs.existsSync(src)) {
+      try {
+        const id = await driveUpload(src, `Logo - ${o.nama_ormas || 'logo'}`, {
+          kind: 'logo', mime: sniffImg(src), kode: o.kode_ormas, nama: o.nama_ormas,
+          clientKey: kunciSinkronLogo(o),
+        });
+        db.prepare('update ormas set logo_key=? where id=?').run('gd:' + id, o.id);
+        fs.rmSync(src, { force: true });
+        hasil.diunggah += 1;
+        console.log(`[Drive] Sinkron ${o.kode_ormas}: logo berhasil diunggah ke Drive.`);
+      } catch (e) {
+        hasil.gagal += 1;
+        console.error(`[Drive] Sinkron ${o.kode_ormas}: logo gagal:`, e.message);
+      }
+    }
+  }
+  for (const l of db.prepare("select * from laporan_tahunan where ormas_id=? and dokumentasi_pending=0 and dokumentasi_key is not null and dokumentasi_key<>'' and dokumentasi_key not like 'gd:%'").all(o.id)) {
+    const src = path.join(FILES, path.basename(String(l.dokumentasi_key)));
+    if (!fs.existsSync(src)) continue;
+    try {
+      const id = await driveUpload(src, `Laporan Kegiatan Tahunan ${l.tahun} - ${cleanName(l.dokumentasi_nama || 'laporan.pdf')}`, {
+        kind: 'pdf', mime: 'application/pdf', kode: o.kode_ormas, nama: o.nama_ormas,
+        clientKey: `laporan:${l.tahun}:${path.basename(String(l.dokumentasi_key))}`,
+      });
+      db.prepare('update laporan_tahunan set dokumentasi_key=? where id=?').run('gd:' + id, l.id);
+      fs.rmSync(src, { force: true });
+      hasil.diunggah += 1;
+      console.log(`[Drive] Sinkron ${o.kode_ormas}: laporan ${l.tahun} berhasil diunggah ke Drive.`);
+    } catch (e) {
+      hasil.gagal += 1;
+      console.error(`[Drive] Sinkron ${o.kode_ormas}: laporan ${l.tahun} gagal:`, e.message);
+    }
+  }
+}
+const sinkronkanBerkasLokal = async (ormasId = null) => {
+  const hasil = { diunggah: 0, gagal: 0 };
+  if (!driveOn()) return hasil;
+  const list = ormasId ? db.prepare('select * from ormas where id=?').all(+ormasId) : db.prepare('select * from ormas order by id').all();
+  for (const o of list) {
+    if (sinkronAktif.has(o.id)) continue;
+    sinkronAktif.add(o.id);
+    try { await sinkronkanSatuOrmas({ ...o }, hasil); }
+    catch (e) { hasil.gagal += 1; console.error(`[Drive] Sinkron ${o.kode_ormas} gagal:`, e.message); }
+    finally { sinkronAktif.delete(o.id); }
+  }
+  if (hasil.diunggah || hasil.gagal) console.log(`[Drive] Sinkron selesai: ${hasil.diunggah} berhasil, ${hasil.gagal} gagal.`);
+  return hasil;
+};
+const ensureOrmasFolder = async (kode, nama, opts = {}) => {
   if (!driveOn()) return null;
-  const f = await driveEnsureFolder(kode, String(nama || '').trim() || 'Tanpa Nama');
+  const f = await driveEnsureFolder(kode, String(nama || '').trim() || 'Tanpa Nama', opts);
   // Apps Script mengembalikan satu id folder untuk pdf dan logo.
   const id = f.folder || f.pdf;
   return { folder: id, pdf: id, logo: id, nama: f.nama, baru: !!f.baru, kode };
+};
+const DRIVE_WARNING = 'Google Drive sedang tidak dapat dihubungi. Berkas disimpan di penyimpanan lokal server; verifikasi tetap berhasil dan sinkronisasi ke Drive dapat menyusul.';
+// Drive bersifat best-effort: gangguan jaringan tidak boleh memblokir verifikasi/unggah.
+const siapkanDrive = async (kode, nama, opts = {}) => {
+  if (!driveOn()) return { folder: null, fallback: false };
+  try { return { folder: await ensureOrmasFolder(kode, nama, opts), fallback: false }; }
+  catch (e) { console.error(`Google Drive tidak tersedia untuk ${kode}, memakai penyimpanan lokal:`, e.message); return { folder: null, fallback: true }; }
+};
+// Pindahkan berkas dari pending ke storage resmi. Jika Drive gagal, jatuh ke folder lokal FILES/LOGOS.
+// `uploaded`/`moved` dipakai pemanggil untuk rollback bila transaksi DB gagal.
+const pindahKeResmi = async ({ src, key, dir, folder, fallback = false, nama, mime, kind, kode, namaOrmas, uploaded, moved, driveOpts = {} }) => {
+  if (!driveOn() || fallback || !folder) {
+    const dst = path.join(dir, path.basename(String(key)));
+    if (path.resolve(src) !== path.resolve(dst)) fs.renameSync(src, dst);
+    moved.push([dst, src]);
+    return { key, local: true };
+  }
+  try {
+    const g = await driveUpload(src, nama, { kind, mime, kode, nama: namaOrmas, parent: kind === 'logo' ? folder.logo : folder.pdf, ...driveOpts });
+    uploaded.push(g);
+    return { key: 'gd:' + g, local: false };
+  } catch (e) {
+    console.error(`Google Drive gagal menyimpan ${nama}, memakai penyimpanan lokal:`, e.message);
+    const dst = path.join(dir, path.basename(String(key)));
+    if (path.resolve(src) !== path.resolve(dst)) fs.renameSync(src, dst);
+    moved.push([dst, src]);
+    return { key, local: true };
+  }
 };
 // Middleware: pastikan folder ormas tersedia SEBELUM toDrive mengunggah berkas.
 const siapkanFolderOrmas = async (req, res, next) => {
@@ -169,8 +300,13 @@ const siapkanFolderOrmas = async (req, res, next) => {
   const kode = req.newKode || db.prepare('select kode_ormas from ormas where id=?').get(id)?.kode_ormas;
   if (!kode) return next(); // handler berikutnya yang akan mengembalikan 404
   const nama = String(req.body?.nama_ormas || '').trim() || req.portal?.ormas?.nama_ormas || db.prepare('select nama_ormas from ormas where kode_ormas=?').get(kode)?.nama_ormas || 'Tanpa Nama';
-  try { req.driveFolder = await ensureOrmasFolder(kode, nama); next(); }
-  catch (e) { cleanup(req); console.error('Gagal menyiapkan folder Drive:', e); return res.status(502).json({ error: `Gagal menyiapkan folder Drive ormas: ${e.message}` }); }
+  try {
+    const siap = await siapkanDrive(kode, nama);
+    req.driveFolder = siap.folder;
+    req.driveFallback = siap.fallback;
+    if (siap.fallback) req.driveWarning = DRIVE_WARNING;
+    next();
+  } catch (e) { cleanup(req); console.error('Gagal menyiapkan folder Drive:', e); return res.status(502).json({ error: `Gagal menyiapkan folder Drive ormas: ${e.message}` }); }
 };
 // Kode ormas dialokasikan lebih dulu supaya folder bisa dibuat sebelum berkas diunggah.
 const ambilKodeOrmas = (req, res, next) => {
@@ -186,15 +322,10 @@ const promosiLaporan = async ({ key, nama, tahun, ormas }) => {
   const src = path.join(PENDING, path.basename(String(key || '')));
   if (!key || !fs.existsSync(src)) throw new Error('Berkas laporan tidak ditemukan di penyimpanan sementara');
   const label = `Laporan Kegiatan Tahunan ${tahun} - ${cleanName(nama || 'laporan.pdf')}`;
-  if (driveOn()) {
-    const folder = await ensureOrmasFolder(ormas.kode_ormas, ormas.nama_ormas);
-    const gid = await driveUpload(src, label, { kind: 'pdf', mime: 'application/pdf', kode: ormas.kode_ormas, nama: ormas.nama_ormas, parent: folder.pdf });
-    fs.rmSync(src, { force: true });
-    return 'gd:' + gid;
-  }
-  const dst = path.join(FILES, path.basename(String(key)));
-  fs.renameSync(src, dst);
-  return key;
+  const siap = await siapkanDrive(ormas.kode_ormas, ormas.nama_ormas);
+  const r = await pindahKeResmi({ src, key, dir: FILES, folder: siap.folder, fallback: siap.fallback, nama: label, mime: 'application/pdf', kind: 'pdf', kode: ormas.kode_ormas, namaOrmas: ormas.nama_ormas, uploaded: [], moved: [], driveOpts: { clientKey: `laporan:${tahun}:${path.basename(String(key || ''))}` } });
+  if (!r.local) fs.rmSync(src, { force: true });
+  return { key: r.key, fallback: siap.fallback || (r.local && driveOn()) };
 };
 const makeUpload = (toPending) => (req, res, next) => {
   const m = multer({
@@ -226,30 +357,46 @@ const toDrive = async (req, res, next) => {
   if (!driveOn()) return next();
   const files = allUploaded(req);
   const folder = req.driveFolder; // sudah disiapkan middleware siapkanFolderOrmas
+  const fallback = req.driveFallback || !folder;
   // Laporan tahunan: sertakan tahun dari filter pada nama file di Google Drive.
   const tahunLaporan = /^\d{4}$/.test(String(req.params?.tahun || '')) ? String(req.params.tahun) : '';
-  const results = await Promise.allSettled(files.map(async (f) => {
+  let adaFallback = fallback;
+  // Upload berurutan: Apps Script mengunci folder ormas, jadi parallel upload sering menunggu lock
+  // sampai melewati batas waktu. drive.js juga mengantre + mengulang panggilan yang sementara gagal.
+  for (const f of files) {
+    if (fallback) continue;
     const logo = f.fieldname === 'logo';
     const dasar = logo ? 'Logo' : f.fieldname === 'dokumentasi' ? 'Laporan Kegiatan Tahunan' : DOC_TYPES[f.fieldname] || f.fieldname;
     const label = f.fieldname === 'dokumentasi' && tahunLaporan ? `${dasar} ${tahunLaporan}` : dasar;
-    const id = await driveUpload(f.path, `${label} - ${cleanName(f.originalname)}`, {
-      kind: logo ? 'logo' : 'pdf',
-      mime: logo ? f.mimetype : docMime(f.fieldname, f.originalname),
-      kode: folder?.kode,
-      nama: folder?.nama,
-      parent: logo ? folder?.logo : folder?.pdf,
-    });
-    f.filename = 'gd:' + id;
-    fs.rm(f.path, { force: true }, () => {});
-  }));
-  const bad = results.find((r) => r.status === 'rejected');
-  if (bad) { console.error('Gagal ke Google Drive:', bad.reason?.message); cleanup(req); if (folder?.baru) driveDeleteFolder(folder.kode); return res.status(502).json({ error: `Berkas gagal disimpan ke Google Drive: ${bad.reason?.message}` }); }
+    try {
+      const id = await driveUpload(f.path, `${label} - ${cleanName(f.originalname)}`, {
+        kind: logo ? 'logo' : 'pdf',
+        mime: logo ? f.mimetype : docMime(f.fieldname, f.originalname),
+        kode: folder.kode,
+        nama: folder.nama,
+        parent: logo ? folder.logo : folder.pdf,
+        clientKey: `${folder.kode}:${f.fieldname}:${path.basename(String(f.path))}`,
+      });
+      f.filename = 'gd:' + id;
+      fs.rm(f.path, { force: true }, () => {});
+    } catch (e) {
+      console.error(`Google Drive gagal untuk ${label}, berkas tetap disimpan lokal:`, e.message);
+      adaFallback = true; // f.filename lokal dari multer sudah siap dipakai DB
+    }
+  }
+  if (adaFallback) req.driveWarning = DRIVE_WARNING;
   next();
 };
 
 // ---------- App ----------
 const app = express();
-if (process.env.TRUST_PROXY) app.set('trust proxy', +process.env.TRUST_PROXY || process.env.TRUST_PROXY);
+if (process.env.TRUST_PROXY) {
+  app.set('trust proxy', +process.env.TRUST_PROXY || process.env.TRUST_PROXY);
+} else {
+  // Dev default: Vite proxy / reverse proxy lokal mengirim X-Forwarded-For.
+  // trust proxy aktif hanya untuk loopback agar express-rate-limit tidak error/keliru identifikasi IP.
+  app.set('trust proxy', 'loopback');
+}
 // Peta mini di halaman ormas memakai iframe Google Maps, jadi frame-src diizinkan khusus untuk itu
 app.use(helmet({ contentSecurityPolicy: { directives: { ...helmet.contentSecurityPolicy.getDefaultDirectives(), 'frame-src': ["'self'", 'https://www.google.com', 'https://maps.google.com'] } } }));
 app.use(express.json({ limit: '100kb' }));
@@ -257,20 +404,45 @@ app.use(cookieParser());
 app.use('/api', (req, res, next) => { const hit = findBad(req.body) || findBad(req.query); return hit ? blocked(req, res, hit) : next(); }); // filter input: JSON + query string
 
 // --- Realtime (Server-Sent Events): beri sinyal ke semua browser tiap ada perubahan data ---
-// Dibatasi: maksimal 300 koneksi total dan 10 per alamat IP (lihat hardening.js) agar tidak bisa dipakai menghabiskan sumber daya server
+// Dibatasi: maksimal 300 koneksi total dan 10 per alamat IP (lihat hardening.js) agar tidak bisa dipakai menghabiskan sumber daya server.
+// Saat dev, browser menghubungi SSE langsung di :3001, jadi perlu CORS sederhana (tanpa cookie).
+app.use('/api/live', (req, res, next) => {
+  res.set('Access-Control-Allow-Origin', '*');
+  next();
+});
 const liveClients = new Set();
-const liveBroadcast = () => { for (const r of liveClients) r.write(`event: tick\ndata: ${Date.now()}\n\n`); };
+const liveBroadcast = () => {
+  for (const r of liveClients) {
+    if (r.destroyed || r.writableEnded || r.writable === false) { liveClients.delete(r); continue; }
+    try { r.write(`event: tick\ndata: ${Date.now()}\n\n`); }
+    catch { liveClients.delete(r); }
+  }
+};
 app.get('/api/live', (req, res) => {
-  if (!hd.liveAllow(req, liveClients)) return res.status(429).json({ error: 'Terlalu banyak koneksi pembaruan otomatis' });
+  if (!hd.liveAllow(req, liveClients)) {
+    // Jangan 429 JSON: EventSource akan retry tiap 2 detik. Tutup stream dengan retry lama.
+    res.set({ 'Content-Type': 'text/event-stream', 'Cache-Control': 'no-store' });
+    return res.end('retry: 30000\n\n');
+  }
   res.liveIp = req.ip;
   res.set({ 'Content-Type': 'text/event-stream', 'Cache-Control': 'no-cache, no-transform', Connection: 'keep-alive', 'X-Accel-Buffering': 'no' });
-  res.flushHeaders(); res.write('retry: 3000\n\n'); liveClients.add(res);
+  res.flushHeaders(); res.write('retry: 2000\n\n'); liveClients.add(res);
   req.on('close', () => liveClients.delete(res));
 });
-setInterval(() => { for (const r of liveClients) r.write(': ping\n\n'); }, 25000).unref();
-setInterval(liveBroadcast, 60000).unref(); // perubahan berbasis waktu (kedaluwarsa, status laporan)
+setInterval(() => { for (const r of liveClients) { if (!r.destroyed && !r.writableEnded) { try { r.write(': ping\n\n'); } catch {} } } }, 20000).unref();
+setInterval(liveBroadcast, 15000).unref(); // perubahan berbasis waktu (kedaluwarsa, status laporan)
+
+// Gabungkan beberapa mutasi yang terjadi berdekatan menjadi satu tick agar tidak ada badai GET.
+let broadcastTimer = null;
+const broadcastSoon = () => {
+  if (broadcastTimer) return;
+  broadcastTimer = setTimeout(() => { broadcastTimer = null; liveBroadcast(); }, 400);
+};
 app.use('/api', (req, res, next) => {
-  if (!['GET', 'HEAD', 'OPTIONS'].includes(req.method) && !/^\/(public|auth)\//.test(req.path)) res.on('finish', () => { if (res.statusCode < 400) liveBroadcast(); });
+  // Semua perubahan data (termasuk pendaftaran dari halaman publik) memicu pembaruan angka realtime.
+  // Autentikasi tidak disiarkan; reset password portal tetap disiarkan lewat endpoint /admin/ormas/:id/portal-reset.
+  const authPath = /^\/(auth|portal\/(login|logout|change-password|forgot|reset))/.test(req.path);
+  if (!['GET', 'HEAD', 'OPTIONS'].includes(req.method) && !authPath) res.on('finish', () => { if (res.statusCode < 400) broadcastSoon(); });
   next();
 });
 
@@ -278,6 +450,8 @@ const limiter = (extra = {}) => rateLimit({ windowMs: 15 * 60 * 1000, limit: () 
 const loginLimiter = limiter(), forgotLimiter = limiter({ limit: 5 });
 
 // ===== Publik =====
+// Browser memakai kebijakan yang SAMA dengan server untuk checklist password realtime.
+app.get('/api/public/password-policy', (req, res) => res.json({ ...PW_POLICY, message: PW_MSG }));
 app.get('/api/public/meta', (req, res) => {
   res.json({
     app_name: S('app_name'), catalog_public: S('catalog_public') === 'true', max_pdf_mb: +S('max_pdf_mb'), max_pdf_count: +S('max_pdf_count'),
@@ -303,8 +477,18 @@ function listOrmas(q, { pub = false, paginate = true } = {}) {
   const page = Math.max(1, +q.page || 1), size = Math.min(100, Math.max(1, +q.pageSize || 10));
   const cols = pub
     ? 'o.id,o.kode_ormas,o.nama_ormas,o.nama_ketua,o.sekretaris,o.bendahara,o.anggota_total,o.status_dokumen,o.updated_at,(o.logo_key is not null) as has_logo,k.nama_kategori,o.kategori_id'
-    : `o.*,(o.logo_key is not null) as has_logo,k.nama_kategori,(select count(distinct d.jenis_dokumen) from dokumen_ormas d where d.ormas_id=o.id and d.jenis_dokumen is not null and d.jenis_dokumen not in ('dokumentasi','adart','company_profile') and d.pending=0) as jumlah_dok,(select count(*) from perubahan_ormas pp where pp.ormas_id=o.id) as has_pending`;
+    : `o.*,(o.logo_key is not null) as has_logo,k.nama_kategori,
+       (select count(distinct d.jenis_dokumen) from dokumen_ormas d where d.ormas_id=o.id and d.jenis_dokumen is not null and d.jenis_dokumen not in ('dokumentasi','adart','company_profile','legal') and d.pending=0) as jumlah_dok,
+       (select status_verifikasi from dokumen_ormas d where d.ormas_id=o.id and d.jenis_dokumen='legal' order by case when d.pending=0 then 0 else 1 end, d.id desc limit 1) as legal_verifikasi,
+       (select count(*) from perubahan_ormas pp where pp.ormas_id=o.id) as ada_usulan`;
   const items = db.prepare(`select ${cols} ${from} ${where} ${order} ${paginate ? 'limit ? offset ?' : ''}`).all(...p, ...(paginate ? [size, (page - 1) * size] : []));
+  // Label admin hanya muncul bila masih ada item/PDF/logo yang benar-benar menunggu keputusan.
+  // Baris perubahan_ormas yang tertinggal setelah semua item diputus tidak dihitung lagi.
+  for (const it of items) {
+    if (pub) continue;
+    it.has_pending = it.ada_usulan && perubahanAktif(it.id) ? 1 : 0;
+    delete it.ada_usulan;
+  }
   return { items, total, page, pageSize: size };
 }
 
@@ -438,6 +622,14 @@ app.post('/api/auth/forgot', forgotLimiter, (req, res) => {
   res.json({ ok: true, message: 'Jika email terdaftar, tautan pemulihan telah dikirim.' });
   if (job) job();
 });
+// Konteks token dipakai browser untuk menerapkan aturan "password tidak boleh memuat username/email"
+// dengan input yang SAMA persis seperti validasi di server (Batch 16).
+app.get('/api/auth/reset-context', (req, res) => {
+  const t = db.prepare('select admin_id from reset_tokens where token_hash=? and used=0').get(crypto.createHash('sha256').update(String(req.query.token || '')).digest('hex'));
+  const a = t && db.prepare('select username,email from admin where id=?').get(t.admin_id);
+  res.set('Cache-Control', 'no-store');
+  res.json(a ? { username: a.username, email: a.email } : {});
+});
 app.post('/api/auth/reset', forgotLimiter, (req, res) => {
   const { token, password } = req.body || {};
   if (!validPassword(password)) return res.status(400).json({ error: PW_MSG });
@@ -457,9 +649,28 @@ app.post('/api/auth/reset', forgotLimiter, (req, res) => {
 // ===== Portal ormas: akun TETAP milik ormas (autentikasi utama) =====
 const portalLimiter = limiter();
 const PORTAL_FIELDS = ['nama_ketua', 'sekretaris', 'bendahara', 'nomor_whatsapp_ketua', 'telepon_ormas', 'email_ormas', 'alamat', 'bentuk', 'bidang_kegiatan', 'kemantren', 'legal_status', 'legal_jenis', 'nomor_sk', 'legal_tahun', 'legal_berlaku_sd', 'skto_nomor', 'skto_tahun', 'skto_berlaku_sd', ...INT_FIELDS, 'link_dokumentasi', 'link_instagram', 'link_youtube', 'link_tiktok', 'cp_bagian'];
+const PORTAL_LABELS = {
+  nama_ketua: 'Ketua', sekretaris: 'Sekretaris', bendahara: 'Bendahara', nomor_whatsapp_ketua: 'Telepon pribadi ketua', telepon_ormas: 'Telepon ormas', email_ormas: 'Email ormas', alamat: 'Alamat kantor / sekretariat', bentuk: 'Bentuk', bidang_kegiatan: 'Bidang kegiatan', kemantren: 'Kemantren', legal_status: 'Legal standing: status kepemilikan', legal_jenis: 'Legal standing: jenis', nomor_sk: 'Legal standing: nomor', legal_tahun: 'Legal standing: tahun', legal_berlaku_sd: 'Legal standing: berlaku s/d', skto_nomor: 'SKTO: nomor', skto_tahun: 'SKTO: tahun', skto_berlaku_sd: 'SKTO: berlaku s/d', anggota_total: 'Jumlah total anggota', anggota_perempuan: 'Perempuan', anggota_lansia: 'Lansia', anggota_disabilitas: 'Disabilitas', link_dokumentasi: 'Link dokumentasi', link_instagram: 'Instagram', link_youtube: 'YouTube', link_tiktok: 'TikTok', cp_bagian: 'Bagian Company Profile', logo: 'Logo ormas',
+};
+const dokLabel = (j) => DOC_TYPES[j] || 'Dokumen';
+const dokSumber = (j) => (j === LEGAL_DOC ? 'legal' : j === 'company_profile' ? 'company_profile' : 'dokumen');
+const dokLink = (j) => (j === LEGAL_DOC ? '/portal/data#sec-legal' : j === 'company_profile' ? '/portal/data#sec-company-profile' : j === 'skto' ? '/portal/data#sec-skto' : '/portal/data#sec-dokumen');
+const statusDokumenOtomatis = (id, legalStatus = null) => {
+  const st = legalStatus == null ? db.prepare('select legal_status from ormas where id=?').get(id)?.legal_status : legalStatus;
+  const v = verifikasiOrmasOf(id, st);
+  // Status keseluruhan turunan semua item wajib (dokumen + kolom), bukan dari satu tombol global.
+  if (v.lengkap) return 'Lengkap';
+  if (v.kode === 'perlu_perbaikan' || v.kode === 'menunggu_ulang') return 'Perlu Diverifikasi';
+  return 'Belum Lengkap';
+};
+const ITEM_AKTIF = "status in ('menunggu','perlu_perbaikan')";
+const itemPerubahan = (ormasId, hanyaAktif = false) => db.prepare(`select id,item_key,tipe,label,nilai,status,catatan,perlu_verifikasi_ulang,verifikasi_at from perubahan_item where ormas_id=?${hanyaAktif ? ` and ${ITEM_AKTIF}` : ''} order by id`).all(ormasId);
+const itemAktifOf = (ormasId, key) => db.prepare(`select * from perubahan_item where ormas_id=? and item_key=? order by id desc limit 1`).get(ormasId, key);
+const sisaItemPerubahan = (ormasId) => db.prepare(`select 1 from perubahan_item where ormas_id=? and ${ITEM_AKTIF} limit 1`).get(ormasId);
+const hapusItemSelesai = (ormasId) => db.prepare('delete from perubahan_item where ormas_id=?').run(ormasId);
 const portalUser = (kode) => kode.toLowerCase().replace('-', '');
 function newPortalAccount(ormasId, kode) {
-  const password = rnd(10), username = portalUser(kode);
+  const password = generatedPassword(), username = portalUser(kode);
   db.prepare(`insert into akun_ormas(ormas_id,username,password_hash,must_change,created_at,updated_at) values(?,?,?,1,?,?) on conflict(ormas_id) do update set password_hash=excluded.password_hash,must_change=1,updated_at=excluded.updated_at`)
     .run(ormasId, username, bcrypt.hashSync(password, 10), now(), now());
   return { username, password };
@@ -503,11 +714,23 @@ const pendingOf = (ormasId) => {
   let data = {}; try { data = JSON.parse(r.data); } catch {}
   return { ...r, data };
 };
+// Baris usulan lama tidak otomatis berarti "Ada perubahan baru". Yang dihitung menunggu
+// hanyalah item/PDF/logo yang belum diputus, atau data usulan lama yang belum diterapkan.
+const perubahanAktif = (ormasId) => {
+  const p = pendingOf(ormasId);
+  if (!p) return false;
+  if (p.logo_key || p.remove_logo) return true;
+  if (db.prepare("select 1 from perubahan_item where ormas_id=? and status in ('menunggu','perlu_perbaikan') limit 1").get(ormasId)) return true;
+  if (db.prepare('select 1 from dokumen_ormas where ormas_id=? and pending=1 limit 1').get(ormasId)) return true;
+  const o = db.prepare('select * from ormas where id=?').get(ormasId);
+  return !!o && PORTAL_FIELDS.some((k) => String(p.data[k] ?? '') !== String(o[k] ?? ''));
+};
 app.get('/api/portal/me', portalAuth(true), (req, res) => {
   const { akun, ormas: o } = req.portal;
   const pd = pendingOf(o.id);
-  const live = db.prepare('select id,jenis_dokumen,nama_file,ukuran_file,uploaded_at,pending from dokumen_ormas where ormas_id=? and pending=0 order by id').all(o.id);
-  const pend = db.prepare('select id,jenis_dokumen,nama_file,ukuran_file,uploaded_at,pending from dokumen_ormas where ormas_id=? and pending=1 order by id').all(o.id);
+  const DOK_SELECT = 'select id,jenis_dokumen,nama_file,ukuran_file,uploaded_at,pending,status_verifikasi,catatan_verifikasi,verifikasi_at,perlu_verifikasi_ulang from dokumen_ormas where ormas_id=? and pending=? order by id';
+  const live = db.prepare(DOK_SELECT).all(o.id, 0);
+  const pend = db.prepare(DOK_SELECT).all(o.id, 1);
   const docs = [...live.filter((d) => !pend.some((x) => x.jenis_dokumen === d.jenis_dokumen)), ...pend];
   const logoBaru = !!pd?.logo_key, logoHapus = !!pd?.remove_logo && !pd?.logo_key;
   res.json({
@@ -517,7 +740,9 @@ app.get('/api/portal/me', portalAuth(true), (req, res) => {
     has_logo: logoBaru || (!!o.logo_key && !logoHapus), logo_pending: logoBaru, updated_at: pd?.updated_at || o.updated_at,
     pending: !!pd, catatan_penolakan: pd ? '' : o.catatan_penolakan || '',
     ...Object.fromEntries(PORTAL_FIELDS.map((f) => [f, (pd ? pd.data[f] : o[f]) ?? ''])),
-    docs: docs.map((d) => ({ ...d, pending: !!d.pending })),
+    docs: docs.map((d) => ({ ...d, pending: !!d.pending, catatan: d.catatan_verifikasi || null, perlu_verifikasi_ulang: !!d.perlu_verifikasi_ulang })),
+    perubahan_items: itemPerubahan(o.id, true),
+    verifikasi: verifikasiOrmasOf(o.id, o.legal_status),
   });
 });
 
@@ -542,39 +767,86 @@ app.put('/api/portal/profile', portalAuth(), uploadPending, (req, res) => {
   const err = validateOrmas(b); if (err) return fail(req, res, err);
   const vals = Object.fromEntries(PORTAL_FIELDS.map((k) => [k, k === 'email_ormas' ? String(b[k] ?? '').trim().toLowerCase() : String(b[k] ?? '').trim()]));
   vals.link_instagram = igUrl(vals.link_instagram);
-  normalizeLegal(vals); // status "tidak" -> isian Legal Standing dikosongkan, statusnya tetap tersimpan
+  normalizeLegal(vals, o); // status "tidak" menyembunyikan field, tetapi data lama tetap disimpan
   const ex = pendingOf(o.id);
   const exDocs = db.prepare('select * from dokumen_ormas where ormas_id=? and pending=1').all(o.id);
+  const exItems = itemPerubahan(o.id, true);
+  const itemOf = (k) => exItems.find((x) => x.item_key === k);
+  // Kolom boleh diusulkan ulang walau sudah disetujui: usulan baru dibuat sebagai item baru,
+  // data resmi tetap dipakai sampai admin menyetujui item tersebut. Yang masih menunggu tidak dobel.
+  for (const k of PORTAL_FIELDS) {
+    if (vals[k] === String(o[k] ?? '')) continue;
+    const it = itemAktifOf(o.id, k);
+    if (it?.status === 'menunggu' && String(it.nilai ?? '') !== vals[k])
+      return fail(req, res, `Perubahan kolom ${PORTAL_LABELS[k] || k} masih menunggu verifikasi admin. Perbaiki setelah ada keputusan.`);
+  }
+  // Berkas yang sudah disetujui boleh diusulkan versi baru; berkas resmi tetap tidak berubah.
+  // Hanya berkas yang masih menunggu verifikasi yang belum bisa diganti.
+  for (const [j] of docs) {
+    const menunggu = db.prepare("select 1 from dokumen_ormas where ormas_id=? and jenis_dokumen=? and pending=1 and coalesce(status_verifikasi,'menunggu')<>'perlu_perbaikan' limit 1").get(o.id, j);
+    if (menunggu) return fail(req, res, `Dokumen ${dokLabel(j)} masih menunggu verifikasi admin dan belum bisa diganti.`);
+  }
+  // Admin boleh menetapkan status "Sudah Memiliki" tanpa PDF, tetapi ormas wajib mengunggah berkasnya.
+  const adaLegal = docs.some(([j]) => j === LEGAL_DOC) || exDocs.some((d) => d.jenis_dokumen === LEGAL_DOC)
+    || !!db.prepare('select 1 from dokumen_ormas where ormas_id=? and jenis_dokumen=? and pending=0').get(o.id, LEGAL_DOC);
+  if (vals.legal_status === 'ya' && !adaLegal) return fail(req, res, 'PDF Legal Standing wajib diunggah oleh ormas untuk status "Sudah Memiliki".');
   const wantRemove = b.remove_logo === '1' && !logo && !!o.logo_key;
-  const fieldsChanged = PORTAL_FIELDS.some((k) => vals[k] !== String(o[k] ?? ''));
-  if (!ex && !fieldsChanged && !docs.length && !logo && !wantRemove) return res.json({ ok: true, changed: false });
+  const gantiLogo = !!logo || wantRemove;
+  if (gantiLogo && itemOf('logo')?.status === 'menunggu') return fail(req, res, 'Perubahan logo masih menunggu verifikasi admin.');
+  const changedKeys = PORTAL_FIELDS.filter((k) => vals[k] !== String(o[k] ?? ''));
+  if (!ex && !changedKeys.length && !docs.length && !gantiLogo) return res.json({ ok: true, changed: false });
 
   // Logo usulan: unggahan baru menggantikan yang lama, "hapus" membatalkan unggahan, selain itu usulan lama dipertahankan
   let logoKey = ex?.logo_key || null, logoNama = ex?.logo_nama || null, removeLogo = ex?.remove_logo ? 1 : 0, oldLogoFile = null;
   if (logo) { oldLogoFile = logoKey; logoKey = logo.filename; logoNama = cleanName(logo.originalname); removeLogo = 0; }
   else if (wantRemove) { oldLogoFile = logoKey; logoKey = null; logoNama = null; removeLogo = 1; }
   const replacedPending = exDocs.filter((d) => docs.some(([j]) => j === d.jenis_dokumen));
+  // Status revisi harus dibaca SEBELUM baris lama dihapus, kalau tidak berkas perbaikan
+  // dianggap sebagai unggahan pertama dan kehilangan penanda "Menunggu Verifikasi Ulang".
+  const revisiDok = new Set(replacedPending.filter((d) => d.status_verifikasi === 'perlu_perbaikan').map((d) => d.jenis_dokumen));
   const noLogoChange = !logoKey && !removeLogo;
   const keepDocs = exDocs.length - replacedPending.length + docs.length;
-  const cancel = !fieldsChanged && keepDocs === 0 && noLogoChange; // semuanya kembali sama dengan data resmi: usulan dibatalkan
+  const cancel = !changedKeys.length && keepDocs === 0 && noLogoChange; // semuanya kembali sama dengan data resmi: usulan dibatalkan
   const t0 = now();
+  const uploadMeta = [], itemMeta = [];
+  const upsertItem = (key, tipe, label, nilai) => {
+    const lama = itemAktifOf(o.id, key);
+    // Isian yang sama dengan usulan yang masih menunggu tidak boleh membuat item dobel.
+    if (lama?.status === 'menunggu' && String(lama.nilai ?? '') === String(nilai ?? '')) return;
+    const revisi = lama?.status === 'perlu_perbaikan' && String(lama.nilai ?? '') !== String(nilai ?? '');
+    db.prepare(`insert into perubahan_item(ormas_id,item_key,tipe,label,nilai,status,catatan,perlu_verifikasi_ulang,created_at,updated_at)
+      values(?,?,?,?,?,'menunggu',NULL,?,?,?)`)
+      .run(o.id, key, tipe, label, String(nilai ?? ''), revisi ? 1 : 0, t0, t0);
+    itemMeta.push({ key, label, revisi, tipe });
+  };
   db.transaction(() => {
     replacedPending.forEach((d) => db.prepare('delete from dokumen_ormas where id=?').run(d.id));
-    docs.forEach(([j, f]) => addDoc(o.id, j, f, null, 1));
+    docs.forEach(([j, f]) => {
+      const r = addDoc(o.id, j, f, null, 1);
+      const baruId = Number(r.lastInsertRowid), ulang = revisiDok.has(j);
+      if (ulang) db.prepare('update dokumen_ormas set perlu_verifikasi_ulang=1 where id=?').run(baruId);
+      uploadMeta.push({ id: baruId, j, nama: cleanName(f.originalname), ulang });
+    });
+    changedKeys.forEach((k) => upsertItem(k, 'kolom', PORTAL_LABELS[k] || k, vals[k]));
+    if (gantiLogo) upsertItem('logo', 'logo', 'Logo ormas', logo ? 'baru' : 'hapus');
     if (cancel) {
       db.prepare('delete from perubahan_ormas where ormas_id=?').run(o.id);
+      hapusItemSelesai(o.id);
       if (ex) db.prepare('update ormas set status_dokumen=? where id=?').run(ex.status_sebelumnya || 'Belum Lengkap', o.id);
     } else {
       db.prepare(`insert into perubahan_ormas(ormas_id,data,logo_key,logo_nama,remove_logo,status_sebelumnya,created_at,updated_at) values(?,?,?,?,?,?,?,?)
         on conflict(ormas_id) do update set data=excluded.data,logo_key=excluded.logo_key,logo_nama=excluded.logo_nama,remove_logo=excluded.remove_logo,updated_at=excluded.updated_at`)
         .run(o.id, JSON.stringify(vals), logoKey, logoNama, removeLogo, ex ? ex.status_sebelumnya : o.status_dokumen, ex ? ex.created_at : t0, t0);
-      // Hanya penanda status. Data katalog (nama, pengurus, kontak, logo, PDF) tetap yang lama sampai diverifikasi.
       db.prepare(`update ormas set status_dokumen='Perlu Diverifikasi',updated_at=? where id=?`).run(t0, o.id);
     }
   })();
+  uploadMeta.forEach((m) => catatRiwayatDokumen({ ormasId: o.id, dokumenId: m.id, jenis: m.j, nama: dokLabel(m.j), namaFile: m.nama,
+    aksi: m.ulang ? 'upload_ulang' : 'upload', status: 'menunggu', oleh: req.portal.akun.username }));
+  itemMeta.forEach((m) => catatRiwayatDokumen({ ormasId: o.id, jenis: m.key, nama: m.label, aksi: m.revisi ? 'upload_ulang' : 'upload',
+    status: 'menunggu', oleh: req.portal.akun.username, tipe: m.tipe }));
   replacedPending.forEach((d) => removeStored(d.storage_key, true));
   if (oldLogoFile) unlink(PENDING, oldLogoFile);
-  log(req, 'ubah_ormas_mandiri', o.id, cancel ? 'Ormas membatalkan usulan perubahan' : `Ormas mengajukan perubahan${docs.length ? ': ' + docs.map(([j]) => DOC_TYPES[j]).join(', ') : ''}`, 'berhasil', portalWho(req.portal));
+  log(req, 'ubah_ormas_mandiri', o.id, cancel ? 'Ormas membatalkan usulan perubahan' : `Ormas mengajukan perubahan${docs.length ? ': ' + docs.map(([j]) => dokLabel(j)).join(', ') : ''}`, 'berhasil', portalWho(req.portal));
   if (!cancel) notify({ jenis: 'ormas', judul: `${o.kode_ormas} mengajukan perubahan`, pesan: `Ormas (${o.nama_ormas}) Telah Melakukan Perubahan, CEK SELENGKAPNYA DAN KONFIRMASI PERUBAHAN`, ormasId: o.id });
   res.json({ ok: true, changed: !cancel });
 });
@@ -600,6 +872,12 @@ app.post('/api/portal/forgot', forgotLimiter, (req, res) => {
   });
   res.json({ ok: true, message: 'Jika email terdaftar, tautan pemulihan telah dikirim.' });
   jobs.forEach((j) => j());
+});
+app.get('/api/portal/reset-context', (req, res) => {
+  const t = db.prepare('select ormas_id from reset_tokens_ormas where token_hash=? and used=0').get(crypto.createHash('sha256').update(String(req.query.token || '')).digest('hex'));
+  const a = t && db.prepare('select username from akun_ormas where ormas_id=?').get(t.ormas_id);
+  res.set('Cache-Control', 'no-store');
+  res.json(a ? { username: a.username } : {});
 });
 app.post('/api/portal/reset', forgotLimiter, (req, res) => {
   const { token, password } = req.body || {};
@@ -695,7 +973,7 @@ const rowOf = (b, d = {}) => {
   for (const k of Object.keys(TEXT_FIELDS)) r[k] = String(b[k] ?? (KEEP_IF_MISSING.includes(k) ? d[k] : '') ?? '').trim();
   r.email_ormas = r.email_ormas.toLowerCase();
   r.link_instagram = igUrl(r.link_instagram);
-  normalizeLegal(r); // status "tidak" -> isian Legal Standing dikosongkan
+  normalizeLegal(r, d); // status "tidak" menyembunyikan field, tetapi data lama tetap disimpan
   for (const k of INT_FIELDS) { const v = String(b[k] ?? '').trim(); r[k] = v === '' ? null : +v; }
   r.status_dokumen = b.status_dokumen || d.status_dokumen || 'Belum Lengkap';
   r.status_operasional = b.status_operasional || d.status_operasional || 'Aktif';
@@ -703,20 +981,35 @@ const rowOf = (b, d = {}) => {
   return r;
 };
 const uploadedDocs = (req) => Object.keys(DOC_TYPES).filter((k) => req.files?.[k]?.[0]).map((k) => [k, req.files[k][0]]);
-const addDoc = (ormasId, jenis, f, adminId, pending = 0) =>
-  db.prepare('insert into dokumen_ormas(ormas_id,jenis_dokumen,nama_file,storage_key,mime_type,ukuran_file,uploaded_at,uploaded_by,klasifikasi_akses,pending) values(?,?,?,?,?,?,?,?,?,?)')
-    .run(ormasId, jenis, cleanName(f.originalname), f.filename, docMime(jenis, f.originalname), f.size, now(), adminId, klas(jenis), pending);
+// Unggahan/perubahan dari admin langsung berlaku. Unggahan dari portal ormas tetap menunggu verifikasi.
+// Khusus Legal Standing: admin tidak wajib mengunggah, tetapi bila admin mengunggah langsung terverifikasi.
+const addDoc = (ormasId, jenis, f, adminId, pending = 0) => {
+  const finalPending = adminId ? 0 : pending;
+  const verifikasi = finalPending ? 'menunggu' : 'terverifikasi';
+  return db.prepare(`insert into dokumen_ormas(ormas_id,jenis_dokumen,nama_file,storage_key,mime_type,ukuran_file,uploaded_at,uploaded_by,klasifikasi_akses,pending,status_verifikasi)
+    values(?,?,?,?,?,?,?,?,?,?,?)`)
+    .run(ormasId, jenis, cleanName(f.originalname), f.filename, docMime(jenis, f.originalname), f.size, now(), adminId, klas(jenis), finalPending, verifikasi);
+};
 
 app.get('/api/admin/ormas', auth('view_ormas'), (req, res) => res.json(withExpiry(listOrmas(req.query))));
 app.get('/api/admin/ormas/:id', auth('view_ormas'), (req, res) => {
   const o = db.prepare('select o.*,k.nama_kategori,(o.logo_key is not null) as has_logo from ormas o join kategori k on k.id=o.kategori_id where o.id=?').get(+req.params.id);
   if (!o) return res.status(404).json({ error: 'Data tidak ditemukan' });
   o.exp = expiryInfo(o);
-  o.docs = db.prepare('select id,jenis_dokumen,nama_file,ukuran_file,uploaded_at from dokumen_ormas where ormas_id=? and pending=0 order by id').all(o.id);
+  o.docs = db.prepare('select id,jenis_dokumen,nama_file,ukuran_file,uploaded_at,pending,status_verifikasi,catatan_verifikasi,verifikasi_at,perlu_verifikasi_ulang from dokumen_ormas where ormas_id=? and pending=0 order by id').all(o.id);
+  o.legal_dok = db.prepare(`select id,nama_file,ukuran_file,uploaded_at,pending,status_verifikasi,catatan_verifikasi,verifikasi_at,uploaded_by,perlu_verifikasi_ulang
+    from dokumen_ormas where ormas_id=? and jenis_dokumen=? order by id desc`).all(o.id, LEGAL_DOC);
+  o.dokumen_verifikasi = verifikasiOrmasOf(o.id, o.legal_status);
+  o.perubahan_items = itemPerubahan(o.id, true);
+  o.riwayat_dokumen = riwayatDokumenOf(o.id, null, 120);
+  o.legal_status_detail = statusLegal(o.id, o.legal_status);
   const pd = pendingOf(o.id);
-  o.pending = pd ? {
-    data: pd.data, updated_at: pd.updated_at, logo: pd.logo_key ? 'baru' : pd.remove_logo ? 'hapus' : null,
-    docs: db.prepare('select id,jenis_dokumen,nama_file,ukuran_file,uploaded_at from dokumen_ormas where ormas_id=? and pending=1 order by id').all(o.id),
+  // Berkas usulan tetap ditampilkan walau tabel usulan lama sudah dibersihkan setelah
+  // keputusan per item; admin masih perlu melihat/menindaklanjuti berkas perlu perbaikan.
+  const dokMenunggu = db.prepare('select id,jenis_dokumen,nama_file,ukuran_file,uploaded_at,status_verifikasi,catatan_verifikasi,perlu_verifikasi_ulang from dokumen_ormas where ormas_id=? and pending=1 order by id').all(o.id);
+  o.pending = pd || dokMenunggu.length ? {
+    data: pd?.data || {}, updated_at: pd?.updated_at || null, logo: pd?.logo_key ? 'baru' : pd?.remove_logo ? 'hapus' : null,
+    docs: dokMenunggu,
   } : null;
   o.portal = db.prepare('select username,last_login,must_change,updated_at from akun_ormas where ormas_id=?').get(o.id) || null;
   res.json(o);
@@ -736,10 +1029,11 @@ app.post('/api/admin/ormas', auth('manage_ormas'), ambilKodeOrmas, upload, siapk
     return { id, kode };
   }).immediate();
   organizeOrmas(r.id);
+  if (req.driveWarning && driveOn()) setTimeout(() => { sinkronkanBerkasLokal(r.id).catch((e) => console.error('[Drive] Sinkron susulan gagal:', e.message)); }, 10000);
   log(req, 'tambah_ormas', r.id, `Menambah ${r.kode}: ${row.nama_ormas}`);
   notifAdmin(req, `Menambah ${r.kode}: ${row.nama_ormas}`, r.id);
   const portal = newPortalAccount(r.id, r.kode); // ditampilkan sekali kepada admin
-  res.json({ ...r, portal });
+  res.json({ ...r, portal, ...(req.driveWarning ? { warning: req.driveWarning } : {}) });
 });
 
 app.put('/api/admin/ormas/:id', auth('manage_ormas'), upload, siapkanFolderOrmas, toDrive, (req, res) => {
@@ -748,7 +1042,8 @@ app.put('/api/admin/ormas/:id', auth('manage_ormas'), upload, siapkanFolderOrmas
   if (!o) { cleanup(req); return fail(req, res, 'Data tidak ditemukan', 404); }
   if (db.prepare('select 1 from perubahan_ormas where ormas_id=?').get(id)) { cleanup(req); return fail(req, res, 'Ormas ini punya perubahan yang menunggu verifikasi. Verifikasi atau tolak dulu sebelum mengedit.', 409); }
   const err = validateOrmas(b); if (err) { cleanup(req); return fail(req, res, err); }
-  const replaced = db.prepare('select * from dokumen_ormas where ormas_id=? and pending=0').all(id).filter((d) => docs.some(([j]) => j === d.jenis_dokumen));
+  // Semua unggahan admin langsung terverifikasi; berkas lama yang masih pending ikut diganti.
+  const replaced = db.prepare('select * from dokumen_ormas where ormas_id=?').all(id).filter((d) => docs.some(([j]) => j === d.jenis_dokumen) && (!d.pending || d.jenis_dokumen === LEGAL_DOC));
   const removeLogo = b.remove_logo === '1' || !!logo;
   const row = rowOf(b, o), cols = Object.keys(row);
   db.transaction(() => {
@@ -757,16 +1052,20 @@ app.put('/api/admin/ormas/:id', auth('manage_ormas'), upload, siapkanFolderOrmas
     replaced.forEach((d) => db.prepare('delete from dokumen_ormas where id=?').run(d.id));
     docs.forEach(([j, f]) => addDoc(id, j, f, req.admin.id));
   })();
-  replaced.forEach((d) => removeStored(d.storage_key)); // file lama dihapus setelah DB berhasil
+  replaced.forEach((d) => removeStored(d.storage_key, !!d.pending)); // file lama dihapus setelah DB berhasil
   if (removeLogo) removeLogoFile(o.logo_key);
   const ch = []; if (row.status_dokumen !== o.status_dokumen) ch.push(`status dokumen ${o.status_dokumen} → ${row.status_dokumen}`);
   if (docs.length) ch.push(`unggah/ganti: ${docs.map(([j]) => DOC_TYPES[j]).join(', ')}`);
   organizeOrmas(id);
+  if (req.driveWarning && driveOn()) setTimeout(() => { sinkronkanBerkasLokal(id).catch((e) => console.error('[Drive] Sinkron susulan gagal:', e.message)); }, 10000);
   log(req, 'ubah_ormas', id, `Mengubah ${o.kode_ormas}${ch.length ? ': ' + ch.join('; ') : ''}`);
   notifAdmin(req, `Mengubah ${o.kode_ormas} (${row.nama_ormas})${ch.length ? ': ' + ch.join('; ') : ''}`, id);
-  // Catatan admin baru tampil di dashboard dan notifikasi ormas
-  if (row.catatan_verifikasi && row.catatan_verifikasi !== String(o.catatan_verifikasi || '')) notifOrmas(id, { kategori: 'Information', jenis: 'catatan_admin', judul: 'Catatan baru dari admin', pesan: row.catatan_verifikasi });
-  res.json({ ok: true });
+  // Catatan admin baru tampil di dashboard dan notifikasi ormas, serta disimpan sebagai riwayat.
+  if (row.catatan_verifikasi && row.catatan_verifikasi !== String(o.catatan_verifikasi || '')) {
+    notifOrmas(id, { kategori: 'Information', jenis: 'catatan_admin', judul: 'Catatan baru dari admin', pesan: row.catatan_verifikasi });
+    catatCatatanAdmin({ ormasId: id, sumber: 'verifikasi_identitas', kategori: 'Verifikasi', judul: 'Catatan verifikasi admin', isi: row.catatan_verifikasi, link: '/portal/data', oleh: req.admin.username });
+  }
+  res.json({ ok: true, ...(req.driveWarning ? { warning: req.driveWarning } : {}) });
 });
 
 app.post('/api/admin/ormas/:id/portal-reset', auth('manage_ormas'), (req, res) => {
@@ -832,9 +1131,9 @@ app.post('/api/public/daftar', daftarLimiter, uploadPending, (req, res) => {
   const t = now();
   let akses;
   db.transaction(() => {
-    const pid = db.prepare('insert into pendaftaran_ormas(nama_ormas,kategori_nama,data,logo_key,logo_nama,created_at,updated_at) values(?,?,?,?,?,?,?)')
-      .run(nama, kat, JSON.stringify(data), logo?.filename || null, logo ? cleanName(logo.originalname) : null, t, t).lastInsertRowid;
-    docs.forEach(([j, f]) => db.prepare('insert into pendaftaran_dokumen(pendaftaran_id,jenis,nama_file,storage_key,ukuran) values(?,?,?,?,?)').run(pid, j, cleanName(f.originalname), f.filename, f.size));
+    const pid = db.prepare('insert into pendaftaran_ormas(nama_ormas,kategori_nama,data,logo_key,logo_local_key,logo_nama,created_at,updated_at) values(?,?,?,?,?,?,?,?)')
+      .run(nama, kat, JSON.stringify(data), logo?.filename || null, logo?.filename || null, logo ? cleanName(logo.originalname) : null, t, t).lastInsertRowid;
+    docs.forEach(([j, f]) => db.prepare('insert into pendaftaran_dokumen(pendaftaran_id,jenis,nama_file,storage_key,local_key,ukuran) values(?,?,?,?,?,?)').run(pid, j, cleanName(f.originalname), f.filename, f.filename, f.size));
     // Batch 10: ID acak. Verifikasi hanya memakai OTP yang dikirim ke email pendaftar.
     akses = terbitkanAkses(pid);
     siapkanItemPendaftaran(pid, { ...data, nama_ormas: nama, kategori_nama: kat }, docs.map(([j]) => j), logo?.filename || null);
@@ -857,18 +1156,40 @@ const sendPend = (res, file, mime) => {
   if (!file || !fs.existsSync(file)) return res.status(404).json({ error: 'Berkas tidak ditemukan' });
   res.set({ 'Content-Type': mime, 'Content-Disposition': 'inline', 'X-Content-Type-Options': 'nosniff', 'Cache-Control': 'no-store' }); res.sendFile(file);
 };
-app.get('/api/admin/pendaftaran/:id/dok/:did', auth('view_docs'), (req, res) => {
+// Sebagian berkas pendaftaran bisa sudah pindah ke Drive sebelum approval selesai.
+// Baca dari Drive dulu, lalu jatuh ke berkas pending lokal bila Drive sedang tidak tersedia.
+const sendPendAman = async (res, key, localKey, mime) => {
+  if (isDrive(key)) {
+    try {
+      const buf = await driveDownload(key.slice(3));
+      return res.set({ 'Content-Type': /^image\//.test(mime) ? sniffBuf(buf) : mime, 'Content-Disposition': 'inline', 'X-Content-Type-Options': 'nosniff', 'Cache-Control': 'no-store' }).send(buf);
+    } catch (e) {
+      console.error('Gagal membaca berkas pendaftaran dari Drive:', e.message);
+      if (!localKey) return res.status(404).json({ error: 'Berkas tidak ditemukan' });
+    }
+  }
+  sendPend(res, localKey && path.join(PENDING, path.basename(localKey)), mime);
+};
+app.get('/api/admin/pendaftaran/:id/dok/:did', auth('view_docs'), async (req, res) => {
   const d = db.prepare('select * from pendaftaran_dokumen where id=? and pendaftaran_id=?').get(+req.params.did, +req.params.id);
-  sendPend(res, d && path.join(PENDING, path.basename(d.storage_key)), 'application/pdf');
+  if (!d) return res.status(404).json({ error: 'Berkas tidak ditemukan' });
+  await sendPendAman(res, d.storage_key, d.local_key || d.storage_key, 'application/pdf');
 });
-app.get('/api/admin/pendaftaran/:id/logo', auth('view_ormas'), (req, res) => {
-  const p = db.prepare('select logo_key from pendaftaran_ormas where id=?').get(+req.params.id);
-  const f = p?.logo_key && path.join(PENDING, path.basename(p.logo_key));
-  sendPend(res, f, f && fs.existsSync(f) ? sniffImg(f) : 'image/png');
+app.get('/api/admin/pendaftaran/:id/logo', auth('view_ormas'), async (req, res) => {
+  const p = db.prepare('select logo_key,logo_local_key from pendaftaran_ormas where id=?').get(+req.params.id);
+  if (!p?.logo_key) return sendPend(res, null, 'image/png');
+  const localKey = p.logo_local_key || p.logo_key;
+  const f = localKey && path.join(PENDING, path.basename(localKey));
+  await sendPendAman(res, p.logo_key, localKey, f && fs.existsSync(f) ? sniffImg(f) : 'image/png');
 });
 
 app.post('/api/admin/pendaftaran/:id/approve', auth('manage_ormas'), async (req, res) => {
-  const p = db.prepare(`select * from pendaftaran_ormas where id=? and status='tindaklanjuti'`).get(+req.params.id);
+  // Status 'dikembalikan' dan 'ditolak' sengaja ikut diterima: bila admin salah
+  // menekan tombol tolak/kembalikan, admin masih bisa mengoreksi dengan menandai
+  // semua item Terverifikasi lalu menyetujui langsung. Berkas pendaftaran tidak
+  // dihapus saat ditolak, sehingga persetujuan ulang tetap bisa memakai berkas itu.
+  // Item yang belum lengkap tetap ditolak oleh pemeriksaan `belum` di bawah.
+  const p = db.prepare(`select * from pendaftaran_ormas where id=? and status in ('tindaklanjuti','dikembalikan','ditolak')`).get(+req.params.id);
   if (!p) return res.status(404).json({ error: 'Pendaftaran tidak ditemukan atau sudah diproses' });
   const kn = String(req.body?.kategori_nama || p.kategori_nama).trim().replace(/\s+/g, ' ').slice(0, 100);
   if (!kn) return res.status(400).json({ error: 'Kategori wajib diisi' });
@@ -893,29 +1214,95 @@ app.post('/api/admin/pendaftaran/:id/approve', auth('manage_ormas'), async (req,
   // Kode dan folder ormas dibuat LEBIH DULU, sebelum berkas diunggah ke Drive.
   const seq = db.transaction(() => { const n = +S('ormas_seq') + 1; setSetting('ormas_seq', n); return n; }).immediate();
   const kode = 'Ormas-' + String(seq).padStart(3, '0');
-  let folder = null;
-  try { folder = await ensureOrmasFolder(kode, p.nama_ormas); }
-  catch (e) { console.error('Gagal membuat folder Drive ormas:', e); return res.status(502).json({ error: `Gagal membuat folder Drive ormas: ${e.message}` }); }
+  // Approval tidak boleh menunggu Drive berjam-jam, tetapi 20 detik ternyata terlalu
+  // pendek untuk Company Profile ~7 MB. Beri waktu lebih longgar + satu percobaan ulang
+  // (clientKey membuat percobaan ulang tidak menggandakan berkas). Bila tetap gagal,
+  // semua berkas berikutnya disimpan lokal dan sinkronisasi latar belakang akan mencoba lagi.
+  const driveCepat = { timeoutMs: Math.min(60000, Math.max(10000, +process.env.GDRIVE_APPROVE_TIMEOUT_MS || 45000)), retries: 1 };
+  const siap = await siapkanDrive(kode, p.nama_ormas, { timeoutMs: 20000, retries: 0 });
+  const folder = siap.folder;
+  let driveDown = siap.fallback || (driveOn() && !folder);
+  let driveWarning = driveDown;
   const uploaded = [], moved = [], keys = new Map(); let logoKey = null;
   const undo = () => {
-    uploaded.forEach((g) => driveDelete(g));
+    // Jangan hapus berkas Drive yang sudah tercatat: unggahan yang berhasil harus dipakai ulang saat ACC diulang.
     moved.forEach(([dst, src]) => { try { fs.renameSync(dst, src); } catch {} });
-    if (folder?.baru) driveDeleteFolder(kode); // hanya buang folder yang memang baru dibuat dan sekarang kosong
+    if (folder?.baru && !uploaded.length) driveDeleteFolder(kode);
   };
+  const keLokal = (src, dir, key) => {
+    const dst = path.join(dir, path.basename(String(key)));
+    if (path.resolve(src) !== path.resolve(dst)) fs.renameSync(src, dst);
+    moved.push([dst, src]);
+    return key;
+  };
+  // storage_key adalah berkas terkini. local_key bisa tertinggal dari versi lama
+  // (mis. sebelum perbaikan revisi), jadi cek keduanya sebelum menyatakan hilang.
+  const cariBerkasPending = (utama, cadangan) => {
+    for (const key of [utama, cadangan]) {
+      if (!key || isDrive(key)) continue;
+      const src = path.join(PENDING, path.basename(String(key)));
+      if (fs.existsSync(src)) return src;
+    }
+    return null;
+  };
+  const asalDok = new Map();
+  let asalLogo = null;
   try {
     for (const d of pdocs) {
-      const src = path.join(PENDING, path.basename(d.storage_key));
-      if (!fs.existsSync(src)) throw new Error(`Berkas "${d.nama_file}" tidak ditemukan di penyimpanan sementara`);
-      if (driveOn()) { const g = await driveUpload(src, `${DOC_TYPES[d.jenis] || 'Dokumen'} - ${d.nama_file}`, { kind: 'pdf', mime: docMime(d.jenis, d.nama_file), kode, nama: p.nama_ormas, parent: folder?.pdf }); uploaded.push(g); keys.set(d.id, 'gd:' + g); }
-      else { const dst = path.join(FILES, path.basename(d.storage_key)); fs.renameSync(src, dst); moved.push([dst, src]); keys.set(d.id, d.storage_key); }
+      // Sebagian berkas mungkin sudah berhasil diunggah pada percobaan sebelumnya.
+      // Pakai id Drive yang tersimpan, jangan unggah ulang.
+      if (isDrive(d.storage_key)) { keys.set(d.id, d.storage_key); continue; }
+      const src = cariBerkasPending(d.storage_key, d.local_key);
+      if (!src) throw new Error(`Berkas "${d.nama_file}" tidak ditemukan di penyimpanan sementara`);
+      asalDok.set(d.id, src);
+      if (driveDown) {
+        keys.set(d.id, keLokal(src, FILES, d.storage_key));
+        if (driveOn()) driveWarning = true;
+        continue;
+      }
+      try {
+        const g = await driveUpload(src, `${DOC_TYPES[d.jenis] || 'Dokumen'} - ${d.nama_file}`, {
+          kind: 'pdf', mime: docMime(d.jenis, d.nama_file), kode, nama: p.nama_ormas, parent: folder?.pdf,
+          timeoutMs: driveCepat.timeoutMs, retries: driveCepat.retries, clientKey: `pendaftaran:${p.id}:dok:${d.id}`,
+        });
+        const key = 'gd:' + g;
+        // Simpan progres per berkas sebelum lanjut ke berkas berikutnya.
+        db.prepare('update pendaftaran_dokumen set storage_key=? where id=?').run(key, d.id);
+        d.storage_key = key; keys.set(d.id, key); uploaded.push(g);
+      } catch (e) {
+        console.error(`Google Drive gagal menyimpan ${d.nama_file}, memakai penyimpanan lokal:`, e.message);
+        driveDown = true; driveWarning = true;
+        keys.set(d.id, keLokal(src, FILES, d.storage_key));
+      }
     }
     if (p.logo_key) {
-      const src = path.join(PENDING, path.basename(p.logo_key));
-      if (!fs.existsSync(src)) throw new Error('Logo tidak ditemukan di penyimpanan sementara');
-      if (driveOn()) { const g = await driveUpload(src, `Logo - ${p.logo_nama || 'logo'}`, { kind: 'logo', mime: sniffImg(src), kode, nama: p.nama_ormas, parent: folder?.logo }); uploaded.push(g); logoKey = 'gd:' + g; }
-      else { const dst = path.join(LOGOS, path.basename(p.logo_key)); fs.renameSync(src, dst); moved.push([dst, src]); logoKey = p.logo_key; }
+      if (isDrive(p.logo_key)) logoKey = p.logo_key;
+      else {
+        const src = cariBerkasPending(p.logo_key, p.logo_local_key);
+        if (!src) throw new Error('Logo tidak ditemukan di penyimpanan sementara');
+        asalLogo = src;
+        if (driveDown) {
+          logoKey = keLokal(src, LOGOS, p.logo_key);
+          if (driveOn()) driveWarning = true;
+        } else {
+          try {
+            const g = await driveUpload(src, `Logo - ${p.logo_nama || 'logo'}`, {
+              kind: 'logo', mime: sniffImg(src), kode, nama: p.nama_ormas, parent: folder?.logo,
+              timeoutMs: driveCepat.timeoutMs, retries: driveCepat.retries, clientKey: `pendaftaran:${p.id}:logo`,
+            });
+            logoKey = 'gd:' + g;
+            db.prepare('update pendaftaran_ormas set logo_key=? where id=?').run(logoKey, p.id);
+            uploaded.push(g);
+          } catch (e) {
+            console.error('Google Drive gagal menyimpan logo, memakai penyimpanan lokal:', e.message);
+            driveDown = true; driveWarning = true;
+            logoKey = keLokal(src, LOGOS, p.logo_key);
+          }
+        }
+      }
     }
   } catch (e) { undo(); console.error('Gagal memproses berkas pendaftaran:', e.message); return res.status(502).json({ error: `Berkas gagal diunggah: ${e.message}` }); }
+  const catatanItemSebelum = db.prepare(`select id,item_key,catatan from pendaftaran_item where pendaftaran_id=? and status='revisi' and catatan is not null`).all(p.id);
   let r;
   try {
     r = db.transaction(() => {
@@ -927,108 +1314,281 @@ app.post('/api/admin/pendaftaran/:id/approve', auth('manage_ormas'), async (req,
       const cols = Object.keys(row);
       const id = db.prepare(`insert into ormas(kode_ormas,logo_key,${cols.join(',')},created_at,updated_at,created_by,updated_by) values(?,?,${cols.map(() => '?').join(',')},?,?,?,?)`)
         .run(kode, logoKey, ...cols.map((c) => row[c]), now(), now(), req.admin.id, req.admin.id).lastInsertRowid;
-      pdocs.forEach((d) => db.prepare('insert into dokumen_ormas(ormas_id,jenis_dokumen,nama_file,storage_key,mime_type,ukuran_file,uploaded_at,uploaded_by,klasifikasi_akses,pending) values(?,?,?,?,?,?,?,?,?,0)')
-        .run(id, d.jenis, d.nama_file, keys.get(d.id), docMime(d.jenis, d.nama_file), d.ukuran, now(), req.admin.id, klas(d.jenis)));
-      db.prepare(`update pendaftaran_ormas set status='disetujui',ormas_id=?,kategori_nama=?,updated_at=? where id=?`).run(id, kn, now(), p.id);
+      const tApprove = now();
+      pdocs.forEach((d) => db.prepare('insert into dokumen_ormas(ormas_id,jenis_dokumen,nama_file,storage_key,mime_type,ukuran_file,uploaded_at,uploaded_by,klasifikasi_akses,pending,status_verifikasi,verifikasi_oleh,verifikasi_at) values(?,?,?,?,?,?,?,?,?,0,?,?,?)')
+        .run(id, d.jenis, d.nama_file, keys.get(d.id), docMime(d.jenis, d.nama_file), d.ukuran, tApprove, req.admin.id, klas(d.jenis), 'terverifikasi', req.admin.id, tApprove));
+      db.prepare(`update pendaftaran_ormas set status='disetujui',ormas_id=?,kategori_nama=?,catatan=null,batas_revisi=null,tanggal_dikembalikan=null,pengingat_3hari=0,izin_khusus=0,updated_at=? where id=?`).run(id, kn, now(), p.id);
       db.prepare("update pendaftaran_item set status='terverifikasi',catatan=null,updated_at=? where pendaftaran_id=?").run(now(), p.id);
       catatRiwayat(p.id, 'disetujui', 'Pendaftaran disetujui', null, 'admin');
       return { id, kode };
     }).immediate();
   } catch (e) { undo(); console.error('Gagal menyetujui pendaftaran:', e.message); return res.status(500).json({ error: 'Pendaftaran gagal disetujui. Tidak ada data yang berubah.' }); }
-  if (driveOn()) { pdocs.forEach((d) => unlink(PENDING, d.storage_key)); unlink(PENDING, p.logo_key); }
+  // Bersihkan berkas sementara memakai sumber yang benar-benar dipakai di atas.
+  // local_key lama bisa sudah terhapus, sedangkan berkas terkini masih di PENDING.
+  const hapusSementara = (key) => { if (key) unlink(PENDING, key); };
+  pdocs.forEach((d) => { hapusSementara(asalDok.get(d.id)); hapusSementara(d.local_key); hapusSementara(d.storage_key); });
+  hapusSementara(asalLogo); hapusSementara(p.logo_local_key); hapusSementara(p.logo_key);
   organizeOrmas(r.id); // jaring pengaman: rapikan berkas lama yang masih ada di folder induk Drive
+  // Riwayat catatan pemeriksaan pendaftaran ikut terbawa ke dashboard ormas setelah disetujui.
+  if (p.catatan) catatCatatanAdmin({ ormasId: r.id, pendaftaranId: p.id, sumber: 'pendaftaran', kategori: 'Pendaftaran', judul: 'Catatan pemeriksaan pendaftaran', isi: p.catatan, link: '/portal/data', oleh: req.admin.username });
+  for (const ri of db.prepare(`select id,label,catatan from pendaftaran_riwayat where pendaftaran_id=? and oleh='admin' and catatan is not null`).all(p.id))
+    catatCatatanAdmin({ ormasId: r.id, pendaftaranId: p.id, sumber: 'riwayat_pendaftaran', kategori: 'Pendaftaran', judul: ri.label || 'Catatan pendaftaran', isi: ri.catatan, link: '/portal/data', oleh: req.admin.username, kunci: `riwayat_pendaftaran|riwayat:${ri.id}` });
+  for (const it of catatanItemSebelum)
+    catatCatatanAdmin({ ormasId: r.id, pendaftaranId: p.id, sumber: 'revisi_item', kategori: 'Pendaftaran', judul: `Revisi item: ${it.item_key}`, isi: it.catatan, link: '/portal/data', oleh: req.admin.username, kunci: `revisi_item|item:${it.id}` });
   const portal = newPortalAccount(r.id, r.kode); // ditampilkan sekali kepada admin untuk diberikan ke ormas
   log(req, 'setujui_pendaftaran', r.id, `Menyetujui pendaftaran ${r.kode}: ${p.nama_ormas}`);
   notifAdmin(req, `Menyetujui pendaftaran ormas baru ${r.kode} (${p.nama_ormas})`, r.id);
   notifOrmas(r.id, { kategori: 'Information', jenis: 'selamat_datang', judul: 'Selamat datang di SIDOMAS', pesan: 'Pendaftaran ormas Anda sudah disetujui. Lengkapi data dan dokumen lewat menu Data Ormas, lalu unggah PDF Laporan Kegiatan Tahunan lewat menu Laporan Tahunan.' });
-  res.json({ ...r, portal, tracking_id: p.tracking_id });
+  if (driveWarning) console.warn(`[Drive] ${r.kode}: ${DRIVE_WARNING}`);
+  // Bila ada berkas yang jatuh ke lokal, coba unggah ulang di latar belakang setelah
+  // approval selesai. Admin tidak perlu menunggu atau mengulang proses ACC.
+  if (driveWarning && driveOn()) setTimeout(() => { sinkronkanBerkasLokal(r.id).catch((e) => console.error('[Drive] Sinkron susulan gagal:', e.message)); }, 10000);
+  res.json({ ...r, portal, tracking_id: p.tracking_id, ...(driveWarning ? { warning: DRIVE_WARNING } : {}) });
 });
 
 app.post('/api/admin/pendaftaran/:id/reject', auth('manage_ormas'), (req, res) => {
-  const p = db.prepare(`select * from pendaftaran_ormas where id=? and status='tindaklanjuti'`).get(+req.params.id);
+  const p = db.prepare(`select * from pendaftaran_ormas where id=? and status in ('tindaklanjuti','dikembalikan')`).get(+req.params.id);
   if (!p) return res.status(404).json({ error: 'Pendaftaran tidak ditemukan atau sudah diproses' });
-  db.prepare('select storage_key from pendaftaran_dokumen where pendaftaran_id=?').all(p.id).forEach((d) => unlink(PENDING, d.storage_key));
-  unlink(PENDING, p.logo_key);
   const alasan = String(req.body?.catatan || '').trim().slice(0, 500);
+  // Berkas sengaja TIDAK dihapus agar admin bisa membatalkan kekeliruan menolak
+  // dan menyetujui pendaftaran yang sama. Penghapusan permanen tidak dilakukan
+  // otomatis di sini; data tetap aman di penyimpanan sementara/Drive.
   db.transaction(() => {
-    db.prepare('delete from pendaftaran_dokumen where pendaftaran_id=?').run(p.id);
-    db.prepare(`update pendaftaran_ormas set status='ditolak',logo_key=null,catatan=?,updated_at=? where id=?`).run(alasan, now(), p.id);
+    db.prepare(`update pendaftaran_ormas set status='ditolak',catatan=?,batas_revisi=null,tanggal_dikembalikan=null,pengingat_3hari=0,izin_khusus=0,updated_at=? where id=?`).run(alasan, now(), p.id);
     catatRiwayat(p.id, 'ditolak', 'Pendaftaran ditolak', alasan || null, 'admin');
   })();
   log(req, 'tolak_pendaftaran', null, `Menolak pendaftaran ormas baru: ${p.nama_ormas}`);
   res.json({ ok: true });
 });
 
-// --- Verifikasi perubahan dari portal ormas ---
+// --- Perubahan dari portal: keputusan diambil PER ITEM (kolom/logo/dokumen) ---
+// Endpoint umum ini hanya menyelesaikan sisa usulan yang sudah diputus per item.
+// Kolom dan berkas TIDAK pernah disetujui massal lewat sini.
 app.post('/api/admin/ormas/:id/verify', auth('manage_ormas'), async (req, res) => {
   const id = +req.params.id;
   const o = db.prepare('select * from ormas where id=?').get(id);
   if (!o) return res.status(404).json({ error: 'Data tidak ditemukan' });
   const pd = pendingOf(id);
   if (!pd) return res.status(400).json({ error: 'Tidak ada perubahan yang menunggu verifikasi' });
-  const pdocs = db.prepare('select * from dokumen_ormas where ormas_id=? and pending=1').all(id);
-  // Folder ormas dipastikan ada dulu; berkas baru langsung masuk ke folder milik ormas ini.
-  let folder = null;
-  try { folder = await ensureOrmasFolder(o.kode_ormas, o.nama_ormas); }
-  catch (e) { console.error('Gagal menyiapkan folder Drive ormas:', e); return res.status(502).json({ error: `Gagal menyiapkan folder Drive ormas: ${e.message}` }); }
-  const uploaded = []; // id file Drive yang sudah dibuat, dibatalkan jika ada yang gagal
-  const moved = [];    // berkas lokal yang sudah dipindah ke folder resmi, dikembalikan jika gagal
-  const newKey = new Map();
-  let logoNewKey = null;
-  try {
-    for (const d of pdocs) {
-      const src = path.join(PENDING, path.basename(d.storage_key));
-      if (!fs.existsSync(src)) throw new Error(`Berkas "${d.nama_file}" tidak ditemukan di penyimpanan sementara`);
-      if (driveOn()) { const gid = await driveUpload(src, `${DOC_TYPES[d.jenis_dokumen] || 'Dokumen'} - ${d.nama_file}`, { kind: 'pdf', mime: docMime(d.jenis_dokumen, d.nama_file), kode: o.kode_ormas, nama: o.nama_ormas, parent: folder?.pdf }); uploaded.push(gid); newKey.set(d.id, 'gd:' + gid); }
-      else { const dst = path.join(FILES, path.basename(d.storage_key)); fs.renameSync(src, dst); moved.push([dst, src]); newKey.set(d.id, d.storage_key); }
-    }
-    if (pd.logo_key) {
-      const src = path.join(PENDING, path.basename(pd.logo_key));
-      if (!fs.existsSync(src)) throw new Error('Logo baru tidak ditemukan di penyimpanan sementara');
-      if (driveOn()) { const gid = await driveUpload(src, `Logo - ${pd.logo_nama || 'logo'}`, { kind: 'logo', mime: sniffImg(src), kode: o.kode_ormas, nama: o.nama_ormas, parent: folder?.logo }); uploaded.push(gid); logoNewKey = 'gd:' + gid; }
-      else { const dst = path.join(LOGOS, path.basename(pd.logo_key)); fs.renameSync(src, dst); moved.push([dst, src]); logoNewKey = pd.logo_key; }
-    }
-  } catch (e) {
-    uploaded.forEach((g) => driveDelete(g));
-    moved.forEach(([dst, src]) => { try { fs.renameSync(dst, src); } catch {} });
-    console.error('Gagal memverifikasi perubahan:', e.message);
-    return res.status(502).json({ error: `Perubahan gagal diterapkan: ${e.message}. Data lama tidak berubah, silakan coba lagi.` });
-  }
-  const oldDocs = [];
-  try {
+  const items = itemPerubahan(id, true);
+  const pdocs = db.prepare('select * from dokumen_ormas where ormas_id=? and pending=1 order by id').all(id);
+  let driveWarning = false;
+
+  // Kompatibilitas data lama: bila belum ada item per kolom, terapkan kolom yang diusulkan.
+  // Untuk usulan baru, semua kolom sudah diterapkan satu per satu lewat endpoint item.
+  if (!items.length) {
+    const cols = Object.keys(pd.data).filter((k) => PORTAL_FIELDS.includes(k));
     db.transaction(() => {
-      const cols = Object.keys(pd.data).filter((k) => PORTAL_FIELDS.includes(k));
-      for (const d of pdocs) {
-        db.prepare('select * from dokumen_ormas where ormas_id=? and pending=0 and jenis_dokumen=?').all(id, d.jenis_dokumen).forEach((x) => { oldDocs.push(x); db.prepare('delete from dokumen_ormas where id=?').run(x.id); });
-        db.prepare('update dokumen_ormas set storage_key=?,pending=0,uploaded_by=?,uploaded_at=? where id=?').run(newKey.get(d.id), req.admin.id, now(), d.id);
-      }
-      const jumlah = db.prepare(`select count(distinct jenis_dokumen) c from dokumen_ormas where ormas_id=? and pending=0 and jenis_dokumen is not null and jenis_dokumen not in ('dokumentasi','adart','company_profile')`).get(id).c;
-      const prev = pd.status_sebelumnya;
-      const status = !prev || prev === 'Perlu Diverifikasi' || prev === 'Belum Lengkap' ? (jumlah >= REQ_DOCS.length ? 'Lengkap' : 'Belum Lengkap') : prev;
-      const logoVal = logoNewKey || (pd.remove_logo ? null : o.logo_key);
-      db.prepare(`update ormas set ${cols.map((k) => k + '=?').join(',')}${cols.length ? ',' : ''}status_dokumen=?,logo_key=?,catatan_penolakan='',updated_at=?,updated_by=? where id=?`)
-        .run(...cols.map((k) => (INT_FIELDS.includes(k) ? (String(pd.data[k] ?? '') === '' ? null : +pd.data[k]) : String(pd.data[k] ?? ''))), status, logoVal, now(), req.admin.id, id);
-      db.prepare('delete from perubahan_ormas where ormas_id=?').run(id);
+      db.prepare(`update ormas set ${cols.map((k) => k + '=?').join(',')}${cols.length ? ',' : ''}catatan_penolakan='',updated_at=?,updated_by=? where id=?`)
+        .run(...cols.map((k) => (INT_FIELDS.includes(k) ? (String(pd.data[k] ?? '') === '' ? null : +pd.data[k]) : String(pd.data[k] ?? ''))), now(), req.admin.id, id);
     })();
-  } catch (e) {
-    uploaded.forEach((g) => driveDelete(g));
-    moved.forEach(([dst, src]) => { try { fs.renameSync(dst, src); } catch {} });
-    console.error('Gagal menyimpan verifikasi:', e.message);
-    return res.status(500).json({ error: 'Perubahan gagal disimpan. Data lama tidak berubah.' });
   }
-  // Data katalog sudah berisi yang baru. Sekarang berkas lama di Drive dihapus dan ditunggu sampai selesai.
-  await Promise.all([
-    ...oldDocs.map((d) => hapusStored(d.storage_key)),
-    ...((logoNewKey || pd.remove_logo) && o.logo_key ? [hapusLogo(o.logo_key)] : []),
-  ]);
-  if (driveOn()) { pdocs.forEach((d) => unlink(PENDING, d.storage_key)); if (pd.logo_key) unlink(PENDING, pd.logo_key); }
+  // Logo lama (tanpa item) tetap bisa diterapkan lewat tombol umum.
+  if (pd.logo_key && !items.some((x) => x.item_key === 'logo')) {
+    const src = path.join(PENDING, path.basename(pd.logo_key));
+    if (!fs.existsSync(src)) return res.status(404).json({ error: 'Logo baru tidak ditemukan di penyimpanan sementara' });
+    const siap = await siapkanDrive(o.kode_ormas, o.nama_ormas);
+    const uploaded = [], moved = [];
+    try {
+      const r = await pindahKeResmi({ src, key: pd.logo_key, dir: LOGOS, folder: siap.folder, fallback: siap.fallback, nama: `Logo - ${pd.logo_nama || 'logo'}`, mime: sniffImg(src), kind: 'logo', kode: o.kode_ormas, namaOrmas: o.nama_ormas, uploaded, moved, driveOpts: { clientKey: `${o.kode_ormas}:logo:${path.basename(String(pd.logo_key))}` } });
+      db.transaction(() => {
+        db.prepare('update ormas set logo_key=?,updated_at=?,updated_by=? where id=?').run(r.key, now(), req.admin.id, id);
+        db.prepare('update perubahan_ormas set logo_key=NULL,logo_nama=NULL,remove_logo=0,updated_at=? where ormas_id=?').run(now(), id);
+      })();
+      if (o.logo_key) await hapusLogo(o.logo_key);
+      if (r.local && driveOn()) driveWarning = true;
+    } catch (e) {
+      uploaded.forEach((g) => driveDelete(g));
+      moved.forEach(([dst, asal]) => { try { fs.renameSync(dst, asal); } catch {} });
+      console.error('Gagal memverifikasi logo:', e.message);
+      return res.status(502).json({ error: `Logo gagal diterapkan: ${e.message}` });
+    }
+  }
+  const sisa = db.prepare("select 1 from perubahan_item where ormas_id=? and status in ('menunggu','perlu_perbaikan') limit 1").get(id);
+  const sisaDok = db.prepare('select 1 from dokumen_ormas where ormas_id=? and pending=1 limit 1').get(id);
+  const pdSekarang = pendingOf(id);
+  const logoMenunggu = !!pdSekarang?.logo_key || !!pdSekarang?.remove_logo;
+  db.transaction(() => {
+    db.prepare('update ormas set status_dokumen=?,catatan_penolakan=\'\',updated_at=?,updated_by=? where id=?')
+      .run(statusDokumenOtomatis(id), now(), req.admin.id, id);
+    if (!sisa && !sisaDok && !logoMenunggu) {
+      db.prepare('delete from perubahan_ormas where ormas_id=?').run(id);
+      hapusItemSelesai(id);
+    }
+  })();
   organizeOrmas(id);
-  log(req, 'verifikasi_perubahan', id, `Memverifikasi perubahan ${o.kode_ormas}: ${pdocs.length} berkas baru, ${oldDocs.length} berkas lama dihapus dari Drive`);
+  if (driveWarning && driveOn()) setTimeout(() => { sinkronkanBerkasLokal(id).catch((e) => console.error('[Drive] Sinkron susulan gagal:', e.message)); }, 10000);
+  const tersisa = (sisa ? 1 : 0) + (sisaDok ? 1 : 0) + (logoMenunggu ? 1 : 0);
+  log(req, 'verifikasi_perubahan', id, `Memverifikasi perubahan ${o.kode_ormas}: ${items.length} item kolom/logo diputus, ${pdocs.length} berkas tetap diverifikasi per dokumen${tersisa ? `, ${tersisa} item masih menunggu` : ''}`);
   notifAdmin(req, `Memverifikasi perubahan dari ${o.kode_ormas} (${o.nama_ormas})`, id);
-  notifOrmas(id, { kategori: 'Information', jenis: 'verifikasi', judul: 'Perubahan data diverifikasi', pesan: 'Perubahan data dan dokumen yang Anda ajukan sudah diverifikasi admin dan diterapkan ke katalog.' });
-  res.json({ ok: true });
+  notifOrmas(id, { kategori: 'Information', jenis: 'verifikasi', judul: tersisa ? 'Sebagian perubahan diverifikasi' : 'Perubahan diverifikasi',
+    pesan: tersisa ? 'Sebagian perubahan sudah diverifikasi dan diterapkan. Item lain masih menunggu keputusan admin per item.' : 'Seluruh perubahan yang Anda ajukan sudah diverifikasi dan diterapkan ke katalog.' });
+  if (driveWarning) console.warn(`[Drive] ${o.kode_ormas}: ${DRIVE_WARNING}`);
+  res.json({ ok: true, item_tersisa: tersisa, ...(driveWarning ? { warning: DRIVE_WARNING } : {}) });
 });
 
+// Verifikasi SATU berkas. Keputusan hanya menyentuh baris dokumen_id yang dikirim,
+// sehingga menyetujui/menolak berkas lain tidak pernah mengubah berkas ini.
+app.post('/api/admin/ormas/:id/dok/:dokumen_id/verifikasi', auth('manage_ormas'), async (req, res) => {
+  const id = +req.params.id, dokId = +req.params.dokumen_id;
+  const o = db.prepare('select * from ormas where id=?').get(id);
+  // Query memakai ormas_id + dokumen_id: ID dokumen milik ormas lain harus ditolak.
+  const d = db.prepare('select * from dokumen_ormas where id=? and ormas_id=? and jenis_dokumen is not null').get(dokId, id);
+  if (!o || !d) return res.status(404).json({ error: 'Dokumen tidak ditemukan pada ormas ini' });
+  if (d.jenis_dokumen === LEGAL_DOC && o.legal_status !== 'ya') return res.status(400).json({ error: 'Status kepemilikan harus "Sudah Memiliki" sebelum memverifikasi Legal Standing' });
+  if (d.status_verifikasi === 'terverifikasi' && !d.pending) return res.status(409).json({ error: `${dokLabel(d.jenis_dokumen)} sudah disetujui dan terkunci.` });
+  const status = ['terverifikasi', 'perlu_perbaikan'].includes(req.body?.status) ? req.body.status : '';
+  if (!status) return res.status(400).json({ error: 'Status verifikasi tidak valid' });
+  const catatan = String(req.body?.catatan || '').trim().slice(0, 1000);
+  if (status === 'perlu_perbaikan' && !catatan) return res.status(400).json({ error: 'Alasan perbaikan wajib ditulis agar ormas tahu apa yang harus diperbaiki' });
+  // Saat menyetujui usulan versi baru, berkas resmi lama diganti hanya setelah keputusan ini diambil.
+  const oldDocs = status === 'terverifikasi'
+    ? db.prepare('select id,nama_file,storage_key from dokumen_ormas where ormas_id=? and jenis_dokumen=? and pending=0 and id<>?').all(id, d.jenis_dokumen, d.id)
+    : [];
+
+  let storageKey = d.storage_key, driveWarning = false;
+  const uploaded = [], moved = [];
+  const undo = () => {
+    uploaded.forEach((g) => driveDelete(g));
+    moved.forEach(([dst, asal]) => { try { fs.renameSync(dst, asal); } catch {} });
+  };
+  if (status === 'terverifikasi' && d.pending) {
+    const key = String(d.storage_key || '');
+    const src = path.join(PENDING, path.basename(key));
+    // Unggahan portal ada di folder pending. Berkas resmi sudah tersimpan di FILES/Drive.
+    const sudahResmi = key.startsWith('gd:') || fs.existsSync(path.join(FILES, path.basename(key)));
+    if (fs.existsSync(src)) {
+      const siap = await siapkanDrive(o.kode_ormas, o.nama_ormas);
+      try {
+        const r = await pindahKeResmi({
+          src, key, dir: FILES, folder: siap.folder, fallback: siap.fallback,
+          nama: `${dokLabel(d.jenis_dokumen)} - ${d.nama_file}`, mime: docMime(d.jenis_dokumen, d.nama_file), kind: 'pdf',
+          kode: o.kode_ormas, namaOrmas: o.nama_ormas, uploaded, moved,
+          driveOpts: { clientKey: `${o.kode_ormas}:${d.jenis_dokumen}:${path.basename(String(key))}` },
+        });
+        storageKey = r.key;
+        driveWarning = siap.fallback || (r.local && driveOn());
+        if (!r.local) fs.rmSync(src, { force: true });
+      } catch (e) {
+        undo();
+        console.error(`Gagal memindahkan ${dokLabel(d.jenis_dokumen)}:`, e.message);
+        return res.status(502).json({ error: `${dokLabel(d.jenis_dokumen)} gagal dipindahkan: ${e.message}` });
+      }
+    } else if (!sudahResmi) {
+      return res.status(404).json({ error: `Berkas ${dokLabel(d.jenis_dokumen)} tidak ditemukan di penyimpanan sementara` });
+    }
+  }
+
+  try {
+    db.transaction(() => {
+      oldDocs.forEach((x) => db.prepare('delete from dokumen_ormas where id=?').run(x.id));
+      db.prepare(`update dokumen_ormas set storage_key=?,pending=?,status_verifikasi=?,catatan_verifikasi=?,verifikasi_oleh=?,verifikasi_at=?,perlu_verifikasi_ulang=0,uploaded_by=coalesce(uploaded_by,?) where id=?`)
+        .run(storageKey, status === 'terverifikasi' ? 0 : 1, status, status === 'perlu_perbaikan' ? catatan : null, req.admin.id, now(), req.admin.id, d.id);
+      const sisa = db.prepare("select 1 from perubahan_item where ormas_id=? and status in ('menunggu','perlu_perbaikan') limit 1").get(id);
+      const sisaDok = db.prepare('select 1 from dokumen_ormas where ormas_id=? and pending=1 and id<>? limit 1').get(id, d.id);
+      const pd = pendingOf(id);
+      const logoMenunggu = !!pd?.logo_key || !!pd?.remove_logo;
+      const adaItem = db.prepare('select 1 from perubahan_item where ormas_id=? limit 1').get(id);
+      if (pd && !sisa && !sisaDok && !logoMenunggu) {
+        // Setiap kolom sudah diputus satu per satu lewat endpoint item. Bila ada item,
+        // keberadaan baris usulan lama tidak boleh lagi dianggap "menunggu verifikasi".
+        const dataSama = PORTAL_FIELDS.every((k) => String(pd.data[k] ?? '') === String(o[k] ?? ''));
+        if (adaItem || dataSama) {
+          db.prepare('delete from perubahan_ormas where ormas_id=?').run(id);
+          hapusItemSelesai(id);
+        }
+      }
+      db.prepare('update ormas set status_dokumen=?,catatan_penolakan=?,updated_at=?,updated_by=? where id=?')
+        .run(statusDokumenOtomatis(id, o.legal_status), '', now(), req.admin.id, id);
+    })();
+  } catch (e) {
+    undo();
+    console.error('Gagal menyimpan verifikasi dokumen:', e.message);
+    return res.status(500).json({ error: 'Verifikasi dokumen gagal disimpan.' });
+  }
+  if (d.pending && status === 'terverifikasi') unlink(PENDING, d.storage_key); // no-op bila berkas sudah dipindah
+  if (oldDocs.length) await Promise.all(oldDocs.map((x) => hapusStored(x.storage_key)));
+  organizeOrmas(id);
+  if (driveWarning && driveOn()) setTimeout(() => { sinkronkanBerkasLokal(id).catch((e) => console.error('[Drive] Sinkron susulan gagal:', e.message)); }, 10000);
+  // Catatan perbaikan melekat pada dokumen ini (bukan catatan admin umum).
+  oldDocs.forEach((x) => catatRiwayatDokumen({ ormasId: id, dokumenId: x.id, jenis: d.jenis_dokumen, nama: dokLabel(d.jenis_dokumen),
+    namaFile: x.nama_file, aksi: 'diganti', status: 'terverifikasi', oleh: req.admin.username }));
+  catatRiwayatDokumen({ ormasId: id, dokumenId: d.id, jenis: d.jenis_dokumen, nama: dokLabel(d.jenis_dokumen), namaFile: d.nama_file,
+    aksi: status === 'terverifikasi' ? 'setujui' : 'tolak', status, catatan, oleh: req.admin.username });
+  const keputusan = status === 'terverifikasi' ? 'disetujui' : 'perlu perbaikan';
+  log(req, 'verifikasi_dokumen', id, `${dokLabel(d.jenis_dokumen)} ${o.kode_ormas}: ${keputusan}${catatan ? ` — ${catatan}` : ''}`);
+  notifAdmin(req, `${o.kode_ormas}: ${dokLabel(d.jenis_dokumen)} ${keputusan}`, id);
+  notifOrmas(id, status === 'terverifikasi'
+    ? { kategori: 'Information', jenis: d.jenis_dokumen === LEGAL_DOC ? 'legal' : 'verifikasi', judul: `${dokLabel(d.jenis_dokumen)} disetujui`, pesan: `${dokLabel(d.jenis_dokumen)} Anda sudah diverifikasi admin.` }
+    : { kategori: 'Required Action', jenis: d.jenis_dokumen === LEGAL_DOC ? 'legal' : 'revisi', judul: `${dokLabel(d.jenis_dokumen)} perlu perbaikan`, pesan: catatan });
+  if (driveWarning) console.warn(`[Drive] ${o.kode_ormas}: ${DRIVE_WARNING}`);
+  res.json({ ok: true, status, catatan: status === 'perlu_perbaikan' ? catatan : null, ...(driveWarning ? { warning: DRIVE_WARNING } : {}) });
+});
+
+// Keputusan SATU kolom usulan. Hanya baris perubahan_item yang bersangkutan yang diubah.
+app.post('/api/admin/ormas/:id/item/:item_id/verifikasi', auth('manage_ormas'), (req, res) => {
+  const id = +req.params.id, itemId = +req.params.item_id;
+  const o = db.prepare('select * from ormas where id=?').get(id);
+  const it = db.prepare('select * from perubahan_item where id=? and ormas_id=?').get(itemId, id);
+  if (!o || !it) return res.status(404).json({ error: 'Item perubahan tidak ditemukan pada ormas ini' });
+  if (it.status === 'terverifikasi') return res.status(409).json({ error: `${it.label} sudah disetujui dan terkunci.` });
+  const status = ['terverifikasi', 'perlu_perbaikan'].includes(req.body?.status) ? req.body.status : '';
+  if (!status) return res.status(400).json({ error: 'Status verifikasi tidak valid' });
+  const catatan = String(req.body?.catatan || '').trim().slice(0, 1000);
+  if (status === 'perlu_perbaikan' && !catatan) return res.status(400).json({ error: 'Alasan perbaikan wajib ditulis agar ormas tahu apa yang harus diperbaiki' });
+
+  const pd = pendingOf(id);
+  const key = it.item_key;
+  db.transaction(() => {
+    db.prepare(`update perubahan_item set status=?,catatan=?,perlu_verifikasi_ulang=0,verifikasi_oleh=?,verifikasi_at=?,updated_at=? where id=?`)
+      .run(status, status === 'perlu_perbaikan' ? catatan : null, req.admin.id, now(), now(), it.id);
+    if (status === 'terverifikasi' && pd && key !== 'logo') {
+      // Gabungkan dengan data resmi dulu: normalizeLegal butuh legal_status untuk memutuskan
+      // apakah field legal boleh dipakai. Memanggilnya dengan satu kolom saja membuat nilai
+      // yang baru disetujui dikembalikan ke nilai lama (bug "sudah ACC tapi masih kosong").
+      const val = { ...o, [key]: String(pd.data[key] ?? '') };
+      normalizeLegal(val, o); // "tidak" menyembunyikan isian tanpa menghapus data lama
+      db.prepare(`update ormas set ${key}=?,catatan_penolakan='',updated_at=?,updated_by=? where id=?`)
+        .run(INT_FIELDS.includes(key) ? (val[key] === '' ? null : +val[key]) : val[key], now(), req.admin.id, id);
+    }
+    if (status === 'terverifikasi' && key === 'logo' && pd?.logo_key) {
+      const src = path.join(PENDING, path.basename(pd.logo_key));
+      if (fs.existsSync(src)) {
+        const keyLogo = pd.logo_key;
+        fs.renameSync(src, path.join(LOGOS, path.basename(keyLogo)));
+        db.prepare('update ormas set logo_key=?,updated_at=?,updated_by=? where id=?').run(keyLogo, now(), req.admin.id, id);
+        void hapusLogo(o.logo_key);
+        db.prepare('update perubahan_ormas set logo_key=NULL,logo_nama=NULL,remove_logo=0,updated_at=? where ormas_id=?').run(now(), id);
+      }
+    }
+    if (status === 'terverifikasi' && key === 'logo' && pd?.remove_logo) {
+      db.prepare('update ormas set logo_key=NULL,updated_at=?,updated_by=? where id=?').run(now(), req.admin.id, id);
+      void hapusLogo(o.logo_key);
+      db.prepare('update perubahan_ormas set logo_key=NULL,logo_nama=NULL,remove_logo=0,updated_at=? where ormas_id=?').run(now(), id);
+    }
+    const sisa = db.prepare("select 1 from perubahan_item where ormas_id=? and status in ('menunggu','perlu_perbaikan') and id<>? limit 1").get(id, it.id);
+    const sisaDok = db.prepare('select 1 from dokumen_ormas where ormas_id=? and pending=1 limit 1').get(id);
+    const pdSekarang = pendingOf(id);
+    const logoMenunggu = !!pdSekarang?.logo_key || !!pdSekarang?.remove_logo;
+    if (!sisa && !sisaDok && !logoMenunggu) {
+      db.prepare('delete from perubahan_ormas where ormas_id=?').run(id);
+      hapusItemSelesai(id);
+    }
+    db.prepare('update ormas set status_dokumen=?,updated_at=?,updated_by=? where id=?').run(statusDokumenOtomatis(id), now(), req.admin.id, id);
+  })();
+  organizeOrmas(id);
+  catatRiwayatDokumen({ ormasId: id, jenis: key, nama: it.label, aksi: status === 'terverifikasi' ? 'setujui' : 'tolak', status, catatan,
+    oleh: req.admin.username, tipe: it.tipe });
+  log(req, 'verifikasi_item', id, `${it.label} ${o.kode_ormas}: ${status === 'terverifikasi' ? 'disetujui' : `perlu perbaikan: ${catatan}`}`);
+  notifAdmin(req, `${o.kode_ormas}: ${it.label} ${status === 'terverifikasi' ? 'disetujui' : 'perlu perbaikan'}`, id);
+  notifOrmas(id, status === 'terverifikasi'
+    ? { kategori: 'Information', jenis: 'verifikasi', judul: `${it.label} disetujui`, pesan: `Perubahan ${it.label} sudah diverifikasi admin.` }
+    : { kategori: 'Required Action', jenis: 'revisi', judul: `${it.label} perlu perbaikan`, pesan: catatan });
+  res.json({ ok: true, status, catatan: status === 'perlu_perbaikan' ? catatan : null });
+});
+
+// Tolak perubahan lama yang belum punya item per kolom. Untuk usulan baru, tiap item
+// ditolak lewat endpoint per item/per dokumen agar tidak merusak item lain.
 app.post('/api/admin/ormas/:id/reject', auth('manage_ormas'), (req, res) => {
   const id = +req.params.id;
   const o = db.prepare('select * from ormas where id=?').get(id);
@@ -1036,14 +1596,19 @@ app.post('/api/admin/ormas/:id/reject', auth('manage_ormas'), (req, res) => {
   const pd = pendingOf(id);
   if (!pd) return res.status(400).json({ error: 'Tidak ada perubahan yang menunggu verifikasi' });
   const catatan = String(req.body?.catatan || '').trim().slice(0, 900);
+  const items = itemPerubahan(id, true);
+  if (items.length) return res.status(400).json({ error: 'Gunakan tombol Tolak pada masing-masing item/dokumen yang perlu diperbaiki.' });
   const pdocs = db.prepare('select * from dokumen_ormas where ormas_id=? and pending=1').all(id);
   db.transaction(() => {
-    pdocs.forEach((d) => db.prepare('delete from dokumen_ormas where id=?').run(d.id));
+    pdocs.forEach((d) => {
+      db.prepare('update dokumen_ormas set status_verifikasi=?,catatan_verifikasi=?,verifikasi_oleh=?,verifikasi_at=? where id=?')
+        .run('perlu_perbaikan', catatan, req.admin.id, now(), d.id);
+      catatRiwayatDokumen({ ormasId: id, dokumenId: d.id, jenis: d.jenis_dokumen, nama: dokLabel(d.jenis_dokumen), namaFile: d.nama_file,
+        aksi: 'tolak', status: 'perlu_perbaikan', catatan, oleh: req.admin.username });
+    });
     db.prepare('delete from perubahan_ormas where ormas_id=?').run(id);
-    db.prepare('update ormas set status_dokumen=?,catatan_penolakan=?,updated_at=?,updated_by=? where id=?').run(pd.status_sebelumnya || 'Belum Lengkap', catatan, now(), req.admin.id, id);
+    db.prepare('update ormas set status_dokumen=?,catatan_penolakan=?,updated_at=?,updated_by=? where id=?').run(statusDokumenOtomatis(id), catatan, now(), req.admin.id, id);
   })();
-  pdocs.forEach((d) => removeStored(d.storage_key, true));
-  if (pd.logo_key) unlink(PENDING, pd.logo_key);
   log(req, 'tolak_perubahan', id, `Menolak perubahan dari ormas ${o.kode_ormas}${catatan ? ': ' + catatan : ''}`);
   notifAdmin(req, `Menolak perubahan dari ${o.kode_ormas} (${o.nama_ormas})`, id);
   notifOrmas(id, { kategori: 'Required Action', jenis: 'revisi', judul: 'Permintaan revisi: perubahan ditolak admin', pesan: catatan || 'Perubahan yang Anda ajukan ditolak admin. Periksa data dan dokumen Anda, lalu ajukan kembali.' });
@@ -1227,7 +1792,9 @@ app.put('/api/admin/categories', auth('manage_settings'), (req, res) => {
 // --- Fitur tambahan: notifikasi admin, notifikasi HP, dokumen kedaluwarsa, cek sesi PDF ---
 setupFitur({ app, auth });
 // --- Revisi Batch 4-7: dashboard ormas, laporan kegiatan tahunan, pengumuman (lihat batch.js) ---
-setupBatch({ app, auth, portalAuth, upload, uploadPending, toDrive, siapkanFolderOrmas, promosiLaporan, fail, removeStored, sendPdf, cleanName, organizeOrmas, log, notifAdmin });
+backfillCatatan(); // Batch 15: catatan admin lama yang nyata dipindah ke tabel riwayat
+setupBatch({ app, auth, portalAuth, upload, uploadPending, toDrive, siapkanFolderOrmas, promosiLaporan, fail, removeStored, sendPdf, cleanName, organizeOrmas, sinkronkanBerkasLokal, log, notifAdmin, driveWarning: DRIVE_WARNING });
+setupCatatan({ app, auth, portalAuth, log });
 // --- Batch 10: tracking pendaftaran, verifikasi kode akses, revisi 30 hari (lihat tracking.js) ---
 setupTracking({ app, limiter, auth, uploadPending, cleanName, log, liveBroadcast, sendWA, sendMail: (to, subject, text) => sendMail(to, subject, text).then(() => true).catch((e) => { console.error('[EMAIL] Gagal mengirim notifikasi tracking:', e.message); return false; }) });
 
@@ -1246,6 +1813,10 @@ if (driveOn()) {
     .catch((e) => console.error('Backup database gagal setelah beberapa kali percobaan:', e.message));
   setTimeout(jalankanBackup, 90 * 1000); // sekali setelah server hidup, lalu dicek tiap 6 jam (maksimal 1 backup per 20 jam)
   setInterval(jalankanBackup, 6 * 3600 * 1000);
+  // Berkas resmi yang masih lokal (mis. upload Drive timeout saat approval) dicoba
+  // dipindah ke Drive saat server hidup dan dicek ulang tiap 6 jam.
+  setTimeout(() => sinkronkanBerkasLokal().catch((e) => console.error('[Drive] Sinkron awal gagal:', e.message)), 30 * 1000);
+  setInterval(() => sinkronkanBerkasLokal().catch((e) => console.error('[Drive] Sinkron berkala gagal:', e.message)), 6 * 3600 * 1000);
 }
 hd.purge(); setInterval(() => hd.purge(), 3600 * 1000).unref(); // bersihkan catatan token dicabut dan batas WhatsApp yang sudah lewat
 setTimeout(cekKedaluwarsa, 20 * 1000); // pengingat SKTO / legal standing yang hampir atau sudah kedaluwarsa
@@ -1254,4 +1825,4 @@ setTimeout(cekPengingatOrmas, 40 * 1000); // pengingat untuk dashboard ormas: do
 setInterval(cekPengingatOrmas, 6 * 3600 * 1000);
 setTimeout(cekTracking, 50 * 1000); // Batch 10: tutup revisi yang habis + pengingat 3 hari sebelum batas
 setInterval(cekTracking, 60 * 60 * 1000);
-app.listen(PORT, () => console.log(`SIDOMAS server berjalan di http://localhost:${PORT} [versi: v6 batch 4-10 legal-standing + kontak + dashboard-ormas + laporan-tahunan + katalog-publik + tracking-otp-email-wa]`));
+app.listen(PORT, () => console.log(`SIDOMAS server berjalan di http://localhost:${PORT} [versi: v7 batch 4-16 legal-standing + kontak + dashboard-ormas + laporan-tahunan + katalog-publik + tracking-otp-email-wa + badge-laporan + keamanan-dokumen + catatan-admin + password-realtime]`));

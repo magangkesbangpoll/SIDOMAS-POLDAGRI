@@ -1,8 +1,9 @@
-import React, { createContext, useContext, useEffect, useRef, useState } from 'react';
+import React, { createContext, useCallback, useContext, useEffect, useRef, useState } from 'react';
 import { NavLink, Outlet, useLocation, useNavigate } from 'react-router-dom';
-import { Bell, Building2, CalendarClock, ChevronDown, ChevronRight, ClipboardList, FileDown, LayoutDashboard, LogOut, Megaphone, Menu, Moon, PanelLeftClose, PanelLeftOpen, ScrollText, Search, Settings, Sun, UserPlus, Users, X } from 'lucide-react';
+import { Bell, Building2, CalendarClock, ChevronDown, ChevronRight, ClipboardList, FileDown, KeyRound, LayoutDashboard, LogOut, Megaphone, Menu, Moon, PanelLeftClose, PanelLeftOpen, ScrollText, Search, Settings, Sun, UserPlus, Users, X } from 'lucide-react';
 import { api } from '../api';
 import { Loading, useFetch } from '../ui';
+import { onLive } from '../live';
 import { useTheme } from '../theme';
 import { ChangePassword } from './AdminAuth';
 import { NotifBell } from './Notifikasi';
@@ -20,12 +21,15 @@ const COLLAPSE_KEY = 'sidomas_sidebar';
 
 export function AdminShell() {
   const nav = useNavigate(); const { pathname } = useLocation(); const [theme, toggleTheme] = useTheme();
-  const [me, setMe] = useState<any>(null); const [open, setOpen] = useState(false); const [menu, setMenu] = useState(false); const [q, setQ] = useState('');
+  const [me, setMe] = useState<any>(null); const [open, setOpen] = useState(false); const [menu, setMenu] = useState(false); const [q, setQ] = useState(''); const [pwOpen, setPwOpen] = useState(false);
   const [collapsed, setCollapsed] = useState(() => { try { const v = localStorage.getItem(COLLAPSE_KEY); return v ? v === '1' : window.innerWidth < 1024; } catch { return false; } });
   const menuRef = useRef<HTMLDivElement>(null);
-  const load = () => api('/admin/me').then(setMe).catch(() => nav('/admin/login', { replace: true }));
-  useEffect(() => { load(); }, []);
+  const load = useCallback(() => api('/admin/me')
+    .then((x: any) => setMe((prev: any) => (JSON.stringify(prev) === JSON.stringify(x) ? prev : x)))
+    .catch(() => nav('/admin/login', { replace: true })), [nav]);
+  useEffect(() => { load(); return onLive(load); }, [load]);
   const { data: pc } = useFetch<any>('/admin/pendaftaran/count'); // realtime: jumlah pendaftaran baru
+  const { data: lc } = useFetch<any>('/admin/laporan/badge'); // realtime: laporan baru/diperbarui belum ditinjau
   useEffect(() => { setOpen(false); setMenu(false); window.scrollTo(0, 0); }, [pathname]);
   useEffect(() => {
     if (!open && !menu) return;
@@ -35,7 +39,9 @@ export function AdminShell() {
     return () => { window.removeEventListener('keydown', key); document.removeEventListener('mousedown', out); };
   }, [open, menu]);
   if (!me) return <Loading />;
-  if (me.must_change) return <ChangePassword onDone={load} askEmail={String(me.email).endsWith('@sidomas.local')} />;
+  const pwProps = { askEmail: String(me.email).endsWith('@sidomas.local'), ctx: [me.username, me.email].filter(Boolean) };
+  if (me.must_change) return <ChangePassword onDone={load} {...pwProps} />;
+  if (pwOpen) return <ChangePassword {...pwProps} onDone={() => { setPwOpen(false); load(); }} />;
   const logout = async () => { await api('/auth/logout', { method: 'POST', body: {} }).catch(() => {}); nav('/admin/login'); };
   const items = MENU.filter(([, , , perm]) => !perm || me.perms.includes(perm));
   const here = items.find(([to]) => to === pathname.replace(/\/$/, ''));
@@ -58,11 +64,14 @@ export function AdminShell() {
               <div key={g} className="mb-3">
                 <p className={`mb-1 px-3 text-[10px] font-bold uppercase tracking-[.16em] text-muted/70 ${hide}`}>{g}</p>
                 {collapsed && <span className="mx-auto mb-2 hidden h-px w-6 bg-gold/30 md:block" />}
-                <div className="space-y-0.5">{list.map(([to, label, Icon]) => { const n = to === '/admin/pendaftaran' ? pc?.count : 0; return (
-                  <NavLink key={to} to={to} end={to === '/admin'} title={label} aria-label={n ? `${label}, ${n} baru` : label} className={({ isActive }) => `nav-item ${isActive ? 'active' : ''} ${collapsed ? 'md:justify-center md:px-0' : ''}`}>
+                <div className="space-y-0.5">{list.map(([to, label, Icon]) => {
+                  const n = to === '/admin/pendaftaran' ? pc?.count || 0 : to === '/admin/laporan' ? lc?.count || 0 : 0;
+                  const merah = to === '/admin/laporan' && n > 0;
+                  return (
+                  <NavLink key={to} to={to} end={to === '/admin'} title={label} aria-label={n ? `${label}, ${n} ${merah ? 'belum ditinjau' : 'baru'}` : label} className={({ isActive }) => `nav-item ${isActive ? 'active' : ''} ${collapsed ? 'md:justify-center md:px-0' : ''}`}>
                     <Icon size={18} strokeWidth={1.8} />
                     <span className={`flex-1 truncate ${hide}`}>{label}</span>
-                    {n ? <span className={`rounded-full bg-gold px-1.5 text-[10.5px] font-bold leading-5 text-navy-night ${collapsed ? 'md:absolute md:right-1 md:top-0 md:leading-4' : ''}`}>{n}</span> : null}
+                    {n ? <span className={`rounded-full px-1.5 text-[10.5px] font-bold leading-5 ${merah ? 'bg-bad text-white' : 'bg-gold text-navy-night'} ${collapsed ? 'md:absolute md:right-1 md:top-0 md:leading-4' : ''}`}>{n}</span> : null}
                   </NavLink>); })}</div>
               </div>); })}
           </nav>
@@ -100,6 +109,7 @@ export function AdminShell() {
                   <div className="popover absolute right-0 top-full z-50 mt-3 w-64 p-2">
                     <div className="border-b border-line px-3 pb-3 pt-1.5"><p className="font-semibold text-ink">{me.nama}</p><p className="text-xs text-muted">{me.role}</p><p className="mt-0.5 truncate text-xs text-muted">{me.email}</p></div>
                     <button type="button" className="nav-item mt-1 w-full" onClick={toggleTheme}>{theme === 'dark' ? <><Sun size={17} /> Tema terang</> : <><Moon size={17} /> Tema gelap</>}</button>
+                    <button type="button" className="nav-item w-full" onClick={() => { setMenu(false); setPwOpen(true); }}><KeyRound size={17} /> Ganti password</button>
                     <button type="button" className="nav-item w-full hover:!text-bad" onClick={logout}><LogOut size={17} /> Logout</button>
                   </div>
                 )}

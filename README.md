@@ -33,6 +33,8 @@ Prasyarat: Node.js 18 atau lebih baru.
 3. `npm run dev`, lalu buka http://localhost:5173
 4. Saat database pertama kali dibuat, password admin awal dicetak sekali di terminal (atau diambil dari `ADMIN_INITIAL_PASSWORD`). Username: `admin`. Sistem meminta ganti password dan mengisi email saat login pertama.
 
+> **Jika muncul `NODE_MODULE_VERSION` / `better_sqlite3.node was compiled against a different Node.js version`:** itu bukan bug aplikasi, tetapi native module `better-sqlite3` dibuat dengan versi Node lain. `npm run dev` dan `npm start` sekarang otomatis menjalankan `npm rebuild better-sqlite3` bila mendeteksi ketidakcocokan. Jika rebuild masih gagal, hentikan server yang berjalan lalu jalankan `npm run rebuild:sqlite` sekali. Setelah itu jalankan `npm run dev` lagi.
+
 ## Email — wajib untuk OTP tracking
 Kode OTP pelacakan pendaftaran **hanya dikirim lewat email**. Tanpa konfigurasi SMTP, OTP tidak sampai ke ormas (di server lokal, OTP hanya tercetak di terminal untuk uji coba).
 
@@ -63,6 +65,7 @@ Kode OTP pelacakan pendaftaran **hanya dikirim lewat email**. Tanpa konfigurasi 
 8. Setelah mengganti `ROOT_FOLDER_ID` dan deploy ulang, jalankan `npm run organize-drive` **sekali** untuk memindahkan file lama yang masih berada di folder induk lama ke folder ormas di dalam `ROOT_FOLDER_ID` yang baru. Ini hanya memindahkan file yang masih tercatat di database.
 9. Sisa file uji/upload gagal yang **tidak tercatat di database**: `npm run bersihkan-sisa-drive -- --confirm`. Perintah ini membuang file lepas di folder induk ke Sampah Drive, tetapi tidak menyentuh file yang masih dipakai aplikasi dan tidak menyentuh isi folder ormas. File di dalam `BACKUP-DATABASE` juga aman.
 10. `npm run laporan-drive` menampilkan file lepas di induk dan daftar folder ormas beserta jumlah isinya (tanpa mengubah apa pun). Untuk membuang folder uji/yatim yang kodenya tidak ada di database: `npm run bersihkan-folder-yatim -- --confirm`. Folder ormas aktif dan `BACKUP-DATABASE` tidak tersentuh.
+11. Bila upload ke Drive gagal karena timeout saat ACC/verifikasi, berkas tetap disimpan lokal dan **disinkronkan otomatis ke Drive** setelah proses selesai, saat server hidup, dan dicek ulang tiap 6 jam. Tidak perlu menekan ACC ulang. Berkas resmi yang masih lokal juga dipindahkan oleh proses ini.
 - Data teks (ormas, akun, log) tetap di database SQLite (`data/sidomas.db`). Database itu dicadangkan otomatis ke folder `BACKUP-DATABASE` di Drive (14 backup terbaru disimpan). Backup manual: `npm run backup-now`.
 - Disarankan batas ukuran PDF 10 MB (menu Pengaturan).
 
