@@ -17,7 +17,7 @@ export function PortalLaporan() {
 
   if (err) return <div className="p-6"><ErrorBox text={err} retry={load} /></div>;
   if (!me) return <Loading />;
-  if (me.must_change) return <ChangePassword path="/portal/change-password" onDone={load} />;
+  if (me.must_change) return <ChangePassword path="/portal/change-password" onDone={load} ctx={[me.username].filter(Boolean)} />;
 
   const tahunList = daftar ? Array.from({ length: daftar.tahun_ini - daftar.tahun_min + 1 }, (_, i) => daftar.tahun_ini - i) : [];
   const pilih = (items: any[], th: number) => items.find((x) => x.tahun === th);

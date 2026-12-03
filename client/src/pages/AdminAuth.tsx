@@ -1,8 +1,9 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import { Link, useNavigate, useSearchParams } from 'react-router-dom';
 import { ArrowLeft, Building2, Eye, EyeOff } from 'lucide-react';
 import { api } from '../api';
 import { Spinner, useToast } from '../ui';
+import { ConfirmPasswordStatus, PasswordChecklist, usePasswordForm } from '../password';
 
 export const Shell = ({ title, children }: { title: string; children: React.ReactNode }) => (
   <div data-theme="dark" className="cinema flex min-h-screen items-center justify-center p-4 sm:p-8">
@@ -60,29 +61,48 @@ export function Forgot() {
 export function Reset() {
   const [sp] = useSearchParams(); const nav = useNavigate(); const toast = useToast();
   const [p, setP] = useState(''); const [c, setC] = useState(''); const [err, setErr] = useState(''); const [busy, setBusy] = useState(false);
+  const [ctx, setCtx] = useState<string[]>([]);
+  useEffect(() => { let live = true; const token = sp.get('token'); if (token) api<any>(`/auth/reset-context?token=${encodeURIComponent(token)}`).then((x) => live && setCtx([x.username, x.email].filter(Boolean))).catch(() => {}); return () => { live = false; }; }, [sp]);
+  const pw = usePasswordForm(p, c, ctx);
   const go = async (e: React.FormEvent) => {
-    e.preventDefault(); if (busy) return; if (p !== c) return setErr('Konfirmasi password tidak sama'); setBusy(true); setErr('');
+    e.preventDefault(); if (busy || !pw.ready) return; setBusy(true); setErr('');
     try { await api('/auth/reset', { body: { token: sp.get('token'), password: p } }); toast('Password berhasil diubah. Silakan login.'); nav('/admin/login'); } catch (x: any) { setErr(x.message); } finally { setBusy(false); }
   };
   return (
     <Shell title="Buat Password Baru">
-      <form onSubmit={go} className="space-y-4"><PasswordInput id="rp" label="Password baru (min. 8 karakter)" value={p} onChange={setP} /><PasswordInput id="rc" label="Konfirmasi password" value={c} onChange={setC} />
-        {err && <p className="note-bad !text-bad" role="alert">{err}</p>}<button className="btn-p w-full" disabled={busy}>Simpan password</button></form>
+      <form onSubmit={go} className="space-y-4">
+        <PasswordInput id="rp" label="Password baru" value={p} onChange={setP} />
+        <PasswordChecklist value={p} ctx={ctx} />
+        <PasswordInput id="rc" label="Konfirmasi password" value={c} onChange={setC} />
+        <ConfirmPasswordStatus value={p} confirm={c} />
+        {err && <p className="note-bad !text-bad" role="alert">{err}</p>}
+        <button className="btn-p w-full" disabled={busy || !pw.ready}>Simpan password</button>
+      </form>
     </Shell>
   );
 }
 
-export function ChangePassword({ onDone, path = '/admin/change-password', askEmail = false }: { onDone: () => void; path?: string; askEmail?: boolean }) {
+export function ChangePassword({ onDone, path = '/admin/change-password', askEmail = false, ctx: ctxAwal = [] }: { onDone: () => void; path?: string; askEmail?: boolean; ctx?: string[] }) {
   const toast = useToast(); const [o, setO] = useState(''); const [p, setP] = useState(''); const [c, setC] = useState(''); const [em, setEm] = useState(''); const [err, setErr] = useState(''); const [busy, setBusy] = useState(false);
+  const ctx = [...ctxAwal.filter(Boolean), ...(askEmail ? [em] : [])];
+  const pw = usePasswordForm(p, c, ctx);
   const go = async (e: React.FormEvent) => {
-    e.preventDefault(); if (busy) return; if (p !== c) return setErr('Konfirmasi password tidak sama'); setBusy(true); setErr('');
+    e.preventDefault(); if (busy || !pw.ready) return; setBusy(true); setErr('');
     try { await api(path, { body: { old_password: o, new_password: p, ...(askEmail ? { email: em } : {}) } }); toast('Password diperbarui'); onDone(); } catch (x: any) { setErr(x.message); } finally { setBusy(false); }
   };
   return (
     <Shell title="Ganti Password Awal">
       <p className="note-warn mb-4">Akun ini masih memakai password awal. Buat password baru sebelum melanjutkan.</p>
-      <form onSubmit={go} className="space-y-4">{askEmail && <div><label className="lbl" htmlFor="cem">Email aktif Anda (untuk pemulihan password)</label><input id="cem" type="email" required className="inp" value={em} onChange={(e) => setEm(e.target.value)} /></div>}<PasswordInput id="co" label="Password saat ini" value={o} onChange={setO} /><PasswordInput id="cp" label="Password baru (min. 8 karakter)" value={p} onChange={setP} /><PasswordInput id="cc" label="Konfirmasi password baru" value={c} onChange={setC} />
-        {err && <p className="note-bad !text-bad" role="alert">{err}</p>}<button className="btn-p w-full" disabled={busy}>Simpan dan lanjutkan</button></form>
+      <form onSubmit={go} className="space-y-4">
+        {askEmail && <div><label className="lbl" htmlFor="cem">Email aktif Anda (untuk pemulihan password)</label><input id="cem" type="email" required className="inp" value={em} onChange={(e) => setEm(e.target.value)} /></div>}
+        <PasswordInput id="co" label="Password saat ini" value={o} onChange={setO} />
+        <PasswordInput id="cp" label="Password baru" value={p} onChange={setP} />
+        <PasswordChecklist value={p} ctx={ctx} />
+        <PasswordInput id="cc" label="Konfirmasi password baru" value={c} onChange={setC} />
+        <ConfirmPasswordStatus value={p} confirm={c} />
+        {err && <p className="note-bad !text-bad" role="alert">{err}</p>}
+        <button className="btn-p w-full" disabled={busy || !pw.ready}>Simpan dan lanjutkan</button>
+      </form>
     </Shell>
   );
 }

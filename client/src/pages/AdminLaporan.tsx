@@ -1,9 +1,10 @@
 import React, { useEffect, useState } from 'react';
 import { useSearchParams } from 'react-router-dom';
-import { Check, Download, Eye, FileText, RotateCcw, Search } from 'lucide-react';
+import { Check, CheckCheck, Download, Eye, FileText, RotateCcw, Search } from 'lucide-react';
 import { api } from '../api';
 import { Empty, ErrorBox, LaporanBadge, Modal, Pager, Skeleton, WorkProgress, fmtDate, qs, useDebounced, useFetch, useToast } from '../ui';
 import { useAuth } from './Admin';
+import { refreshLive } from '../live';
 
 export function AdminLaporanPage() {
   const me = useAuth(); const toast = useToast();
@@ -30,34 +31,47 @@ export function AdminLaporanPage() {
     try { await api(`/admin/laporan/${revisi.laporan_id}/revisi`, { method: 'POST', body: { catatan: catatan.trim() } }); toast('Permintaan revisi terkirim ke ormas'); setRevisi(null); setCatatan(''); reload(); }
     catch (e: any) { toast(e.message, false); } finally { setBusy(false); }
   };
+  const tandaiSemua = async () => {
+    if (busy) return; setBusy(true);
+    try { await api('/admin/laporan/tinjau-semua', { method: 'POST', body: {} }); toast('Semua laporan ditandai sudah ditinjau'); reload(); }
+    catch (e: any) { toast(e.message, false); } finally { setBusy(false); }
+  };
+  const bukaArsip = (x: any) => { setDetail(x); refreshLive(); };
   const tandaiSelesai = async (l: any) => {
     if (busy) return; setBusy(true); setProgress({ nama: l.nama_ormas || l.ormas || '', tahun: l.tahun });
-    try { await api(`/admin/laporan/${l.id}/selesai`, { method: 'POST' }); toast('Laporan ditandai selesai'); reload(); }
+    try { const r = await api<any>(`/admin/laporan/${l.id}/selesai`, { method: 'POST' }); toast('Laporan ditandai selesai'); if (r?.warning) toast(r.warning, false); reload(); }
     catch (e: any) { toast(e.message, false); } finally { setBusy(false); setProgress(null); }
   };
 
   return (
     <div className="stagger space-y-4">
-      <div><p className="eyebrow">Monitoring kewajiban tahunan</p><h1 className="page-title">Laporan Kegiatan Tahunan</h1><p className="page-sub">Pantau file PDF laporan seluruh ormas, lihat arsip per tahun, dan minta revisi bila diperlukan. Laporan yang sudah dikirim tetap tersimpan sebagai arsip.</p></div>
+      <div>
+        <p className="eyebrow">Monitoring kewajiban tahunan</p><h1 className="page-title">Laporan Kegiatan Tahunan</h1>
+        <p className="page-sub">Pantau file PDF laporan seluruh ormas, lihat arsip per tahun, dan minta revisi bila diperlukan. Laporan yang sudah dikirim tetap tersimpan sebagai arsip.</p>
+        {!!d?.ringkasan?.belum_ditinjau && <div className="mt-2 flex flex-wrap items-center gap-2"><span className="chip chip-dot bg-bad/10 text-bad">{d.ringkasan.belum_ditinjau} laporan baru/diperbarui belum ditinjau</span>{can('manage_ormas') && <button className="btn-o py-1 text-xs" disabled={busy} onClick={tandaiSemua}><CheckCheck size={13} /> Tandai semua sudah ditinjau</button>}</div>}
+      </div>
 
-      {d?.ringkasan && <div className="stagger grid grid-cols-2 gap-3 md:grid-cols-3 lg:grid-cols-6">
-        {[
-          ['Total ormas', d.ringkasan.total, 'text-gold'],
-          ['Sudah mengirim', d.ringkasan.sudah_mengirim ?? d.ringkasan.dikirim, 'text-ok'],
-          ['Belum mengirim', d.ringkasan.belum_mengirim ?? 0, 'text-warn'],
-          ['Belum lengkap', d.ringkasan.belum_lengkap ?? 0, 'text-warn'],
-          ['Menunggu verifikasi', d.ringkasan.menunggu_verifikasi ?? d.ringkasan.dikirim, 'text-info'],
-          ['Dikembalikan', d.ringkasan.dikembalikan ?? d.ringkasan.revisi, 'text-bad'],
-          ['Selesai', d.ringkasan.selesai ?? 0, 'text-ok'],
-        ].map(([l, n, tone]) => (
-          <div key={l} className="card p-4"><p className="text-xs font-semibold text-muted">{l} · {th}</p><p className={`mt-2 text-2xl font-extrabold leading-none ${tone}`}>{n}</p></div>
-        ))}
-      </div>}
+      {d?.ringkasan && <>
+        <p className="text-xs text-muted">Total ormas tahun {th}: <b className="text-ink">{d.ringkasan.total}</b></p>
+        <div className="stagger grid grid-cols-2 gap-3 md:grid-cols-3 lg:grid-cols-6">
+          {[
+            ['Sudah masuk', d.ringkasan.sudah_mengirim ?? d.ringkasan.dikirim, 'text-ok'],
+            ['Belum mengirim', d.ringkasan.belum_mengirim ?? 0, 'text-warn'],
+            ['Belum lengkap', d.ringkasan.belum_lengkap ?? 0, 'text-warn'],
+            ['Perlu ditinjau admin', d.ringkasan.menunggu_verifikasi ?? d.ringkasan.dikirim, 'text-info'],
+            ['Dikembalikan', d.ringkasan.dikembalikan ?? d.ringkasan.revisi, 'text-bad'],
+            ['Selesai', d.ringkasan.selesai ?? 0, 'text-ok'],
+          ].map(([l, n, tone]) => (
+            <div key={l} className="card p-4"><p className="text-xs font-semibold text-muted">{l} · {th}</p><p className={`mt-2 text-2xl font-extrabold leading-none ${tone}`}>{n}</p></div>
+          ))}
+        </div>
+        <p className="mt-2 text-xs text-muted">Perlu ditinjau admin = PDF sudah dikirim ormas dan belum diputus; Dikembalikan = admin meminta revisi; Selesai = admin sudah menyetujui.</p>
+      </>}
 
       <div className="card grid gap-3 p-3 md:grid-cols-4">
         <div className="relative md:col-span-2"><Search size={16} className="pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 text-muted" /><input className="inp pl-9" placeholder="Cari nama atau ID ormas" aria-label="Cari ormas" value={q} onChange={(e) => setQ(e.target.value)} /></div>
         <select className="inp" aria-label="Tahun laporan" value={tahun} onChange={(e) => setTahun(e.target.value ? +e.target.value : '')}><option value="">Tahun berjalan ({new Date().getFullYear()})</option>{tahunList.map((t) => <option key={t} value={t}>{t}</option>)}</select>
-        <select className="inp" aria-label="Status laporan" value={status} onChange={(e) => setStatus(e.target.value)}><option value="">Semua status</option>{['belum', 'draft', 'revisi', 'dikirim', 'selesai', 'menunggu_verifikasi', 'dikembalikan'].map((s) => <option key={s} value={s}>{({ belum: 'Belum ada PDF', draft: 'Draf', revisi: 'Dikembalikan', dikirim: 'Menunggu verifikasi', selesai: 'Selesai', menunggu_verifikasi: 'Menunggu verifikasi', dikembalikan: 'Dikembalikan' } as any)[s]}</option>)}</select>
+        <select className="inp" aria-label="Status laporan" value={status} onChange={(e) => setStatus(e.target.value)}><option value="">Semua status</option>{['belum', 'draft', 'revisi', 'dikirim', 'selesai', 'menunggu_verifikasi', 'dikembalikan'].map((s) => <option key={s} value={s}>{({ belum: 'Belum ada PDF', draft: 'Draf', revisi: 'Dikembalikan', dikirim: 'Perlu ditinjau admin', selesai: 'Selesai', menunggu_verifikasi: 'Perlu ditinjau admin', dikembalikan: 'Dikembalikan' } as any)[s]}</option>)}</select>
       </div>
 
       <div className="card-solid overflow-x-auto">
@@ -67,12 +81,12 @@ export function AdminLaporanPage() {
               <td data-label="ID Ormas" className="td mono font-semibold text-link">{x.kode_ormas}</td>
               <td data-label="Nama Ormas" className="td min-w-[180px] font-semibold">{x.nama_ormas}</td>
               <td data-label="Tahun" className="td">{th}</td>
-              <td data-label="Status" className="td"><LaporanBadge status={x.status} /></td>
+              <td data-label="Status" className="td"><LaporanBadge status={x.status} />{x.label_tinjauan && <span className={`ml-1 inline-block rounded-full px-1.5 py-0.5 text-[10px] font-bold text-white ${x.label_tinjauan === 'BARU' ? 'bg-bad' : 'bg-warn'}`}>{x.label_tinjauan}</span>}</td>
               <td data-label="Dikirim" className="td text-xs">{x.dikirim_at ? fmtDate(x.dikirim_at) : '-'}</td>
               <td data-label="File PDF" className="td text-xs">{x.ada_dok ? <a className="txt-link inline-flex items-center gap-1" href={`/api/admin/laporan/${x.laporan_id}/dokumentasi?dl=1`}><Download size={13} /> Unduh</a> : <span className="text-muted">Belum ada</span>}</td>
               <td data-label="Diperbarui" className="td text-xs">{x.updated_at ? fmtDate(x.updated_at) : '-'}</td>
               <td data-label="Aksi" className="td"><div className="flex flex-wrap gap-1.5">
-                <button className="icon-btn" title="Lihat semua tahun" aria-label="Lihat arsip ormas" onClick={() => setDetail(x)}><Eye size={15} /></button>
+                <button className="icon-btn" title="Lihat semua tahun" aria-label="Lihat arsip ormas" onClick={() => bukaArsip(x)}><Eye size={15} /></button>
                 {can('manage_ormas') && x.status === 'dikirim' && <button className="icon-btn hover:!border-gold/50 hover:!text-gold" title="Tandai selesai" aria-label="Tandai selesai" onClick={() => tandaiSelesai({ ...x, id: x.laporan_id })}><Check size={15} /></button>}
                 {can('manage_ormas') && x.status === 'dikirim' && <button className="icon-btn hover:!border-gold/50 hover:!text-gold" title="Minta revisi" aria-label="Minta revisi" onClick={() => { setRevisi(x); setCatatan(''); }}><RotateCcw size={15} /></button>}
               </div></td>
@@ -95,6 +109,10 @@ export function AdminLaporanPage() {
 
 function ArsipModal({ item, tahun, onClose, onRevisi, onSelesai, canRevisi, onView }: any) {
   const { data, loading, error, reload } = useFetch<any>(`/admin/laporan/ormas/${item.ormas_id}`);
+  // Membuka arsip = admin sedang meninjau. Server membersihkan penanda sekali saja;
+  // sinyal lokal ini menyegarkan badge sidebar tanpa menghitung ulang.
+  const flagged = React.useRef(false);
+  useEffect(() => { if (data && !flagged.current) { flagged.current = true; refreshLive(); } }, [data]);
   return (
     <Modal drawer title={`Arsip Laporan · ${item.kode_ormas}`} onClose={onClose}>
       <div className="space-y-4">
@@ -102,7 +120,7 @@ function ArsipModal({ item, tahun, onClose, onRevisi, onSelesai, canRevisi, onVi
         {error ? <ErrorBox text={error} retry={reload} /> : loading && !data ? <Skeleton rows={4} /> : !data?.items.length ? <Empty text="Ormas ini belum memiliki laporan." /> : (
           <div className="space-y-3">{data.items.map((l: any) => (
             <div key={l.id} className="card-solid p-4 text-sm">
-              <div className="flex flex-wrap items-center gap-2"><b className="text-ink">Tahun {l.tahun}</b><LaporanBadge status={l.status} />{l.ada_dok && <span className="chip chip-dot text-info"><FileText size={12} /> PDF</span>}</div>
+              <div className="flex flex-wrap items-center gap-2"><b className="text-ink">Tahun {l.tahun}</b><LaporanBadge status={l.status} />{l.label_tinjauan && <span className={`rounded-full px-1.5 py-0.5 text-[10px] font-bold text-white ${l.label_tinjauan === 'BARU' ? 'bg-bad' : 'bg-warn'}`}>{l.label_tinjauan}</span>}{l.ditinjau_at && <span className="text-[10px] text-muted">ditinjau {fmtDate(l.ditinjau_at)}</span>}{l.ada_dok && <span className="chip chip-dot text-info"><FileText size={12} /> PDF</span>}</div>
               <p className="mt-1 text-xs text-muted">{l.dikirim_at ? `Dikirim ${fmtDate(l.dikirim_at)}` : 'Belum dikirim'}{l.updated_at && ` · diperbarui ${fmtDate(l.updated_at)}`}</p>
               <p className="mt-2 text-xs"><b className="text-muted">Berkas:</b> {l.ada_dok ? (l.dokumentasi_nama || 'laporan.pdf') : <span className="text-muted">Belum ada PDF</span>}</p>
               {l.catatan_admin && <p className="note-warn mt-2 !text-xs"><b>Catatan revisi:</b> {l.catatan_admin}</p>}

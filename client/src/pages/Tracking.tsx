@@ -3,6 +3,7 @@ import { Link } from 'react-router-dom';
 import { CheckCircle2, Clock3, Copy, Download, FileText, LockKeyhole, LogOut, Mail, MessageCircle, Search, Send, ShieldCheck, XCircle } from 'lucide-react';
 import { api } from '../api';
 import { docAccept, fmtDate, fmtSize, useToast } from '../ui';
+import { onLive } from '../live';
 
 type TrackingItem = {
   key: string;
@@ -48,6 +49,11 @@ export function TrackingPage() {
     finally { setLoading(false); }
   };
   useEffect(() => { muat(); }, []);
+  // Status pendaftaran ikut berubah saat admin memproses, tanpa refresh browser.
+  useEffect(() => {
+    if (!data) return;
+    return onLive(() => { api('/public/tracking').then(setData).catch(() => {}); });
+  }, [!!data]);
   useEffect(() => { const t = setInterval(() => setTick((x) => x + 1), 1000); return () => clearInterval(t); }, []);
 
   const mintaOtp = async () => {

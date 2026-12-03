@@ -19,14 +19,18 @@ export function Reveal({ children, delay = 0, className = '' }: { children: Reac
 export function CountUp({ value, duration = 1200 }: { value: number | string | null | undefined; duration?: number }) {
   const target = value == null || value === '' ? null : Number(value);
   const [n, setN] = useState(0);
+  const dari = useRef(0);
   useEffect(() => {
     if (target == null || Number.isNaN(target)) return;
+    const mulai = dari.current;
+    dari.current = target;
     if (window.matchMedia?.('(prefers-reduced-motion: reduce)').matches) { setN(target); return; }
+    if (mulai === target) { setN(target); return; }
     let raf = 0;
     const t0 = performance.now();
     const tick = (t: number) => {
-      const p = Math.min(1, (t - t0) / duration);
-      setN(Math.round(target * (1 - Math.pow(1 - p, 3))));
+      const p = Math.min(1, (t - t0) / Math.min(duration, 650));
+      setN(Math.round(mulai + (target - mulai) * (1 - Math.pow(1 - p, 3))));
       if (p < 1) raf = requestAnimationFrame(tick);
     };
     raf = requestAnimationFrame(tick);

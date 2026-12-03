@@ -2,18 +2,37 @@
 import crypto from 'crypto';
 
 export const LIVE_MAX = 300, LIVE_PER_IP = 10; // batas koneksi realtime: total dan per alamat IP
-export const PW_MSG = 'Password minimal 10 karakter, harus mengandung huruf besar, huruf kecil, dan angka, serta tidak boleh memuat username/email atau pola umum (mis. "password", "12345")';
 
-const WEAK = ['password', 'passw0rd', 'qwerty', 'admin', 'sidomas', 'welcome', 'letmein', 'iloveyou', 'ormas', 'kesbang', 'poldagri'];
+// Kebijakan password tunggal. Endpoint publik /api/public/password-policy mengirim objek ini
+// ke browser supaya checklist realtime dan validasi server benar-benar memakai aturan yang sama.
+export const PW_POLICY = Object.freeze({
+  min: 8,
+  max: 100,
+  upper: true,
+  lower: true,
+  digit: true,
+  special: true,
+  weak: ['password', 'passw0rd', 'qwerty', 'admin', 'sidomas', 'welcome', 'letmein', 'iloveyou', 'ormas', 'kesbang', 'poldagri'],
+  sequence: true,
+  repeat: true,
+  context: true,
+});
+export const PW_MSG = `Password minimal ${PW_POLICY.min} karakter, mengandung huruf besar, huruf kecil, angka, dan simbol (mis. !@#$), serta tidak boleh memuat username/email atau pola umum`;
+
 const SEQ = /(0123|1234|2345|3456|4567|5678|6789|7890|abcd|bcde|cdef|qwer|wert|asdf|zxcv)/i;
 
 // null = password sah; selain itu pesan kesalahan. ctx = teks yang tidak boleh terkandung di password (username, email, dll).
 export function passwordError(p, ctx = []) {
-  if (typeof p !== 'string' || p.length < 10 || p.length > 100) return PW_MSG;
-  if (!/[a-z]/.test(p) || !/[A-Z]/.test(p) || !/\d/.test(p)) return PW_MSG;
+  if (typeof p !== 'string' || p.length < PW_POLICY.min || p.length > PW_POLICY.max) return PW_MSG;
+  if (PW_POLICY.lower && !/[a-z]/.test(p)) return PW_MSG;
+  if (PW_POLICY.upper && !/[A-Z]/.test(p)) return PW_MSG;
+  if (PW_POLICY.digit && !/\d/.test(p)) return PW_MSG;
+  if (PW_POLICY.special && !/[^A-Za-z0-9]/.test(p)) return PW_MSG;
   const low = p.toLowerCase();
-  if (/(.)\1{3,}/.test(p) || SEQ.test(p) || WEAK.some((w) => low.includes(w))) return PW_MSG;
-  for (const c of ctx) { const t = String(c || '').toLowerCase().split('@')[0]; if (t.length >= 3 && low.includes(t)) return PW_MSG; }
+  if (PW_POLICY.repeat && /(.)\1{3,}/.test(p)) return PW_MSG;
+  if (PW_POLICY.sequence && SEQ.test(p)) return PW_MSG;
+  if (PW_POLICY.weak.some((w) => low.includes(w))) return PW_MSG;
+  if (PW_POLICY.context) for (const c of ctx) { const t = String(c || '').toLowerCase().split('@')[0]; if (t.length >= 3 && low.includes(t)) return PW_MSG; }
   return null;
 }
 

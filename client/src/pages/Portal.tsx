@@ -2,8 +2,10 @@ import React, { useCallback, useEffect, useState } from 'react';
 import { Link, NavLink, useLocation, useNavigate, useSearchParams } from 'react-router-dom';
 import { Building2, ClipboardList, ExternalLink, FileText, KeyRound, LayoutDashboard, LogOut, Moon, Save, Sun } from 'lucide-react';
 import { api } from '../api';
-import { ANGGOTA_KEYS, BerlakuInput, Badge, DOC_TYPES, ADART, COMPANY_PROFILE, CompanyProfileGuide, CpChecklist, CpStatus, DOKUMENTASI, LegalStatusFields, docAccept, docTypeOk, ErrorBox, KEMANTREN, LinkInputs, Loading, MemberInputs, Modal, Spinner, fmtDate, fmtSize, useFetch, useToast } from '../ui';
+import { ANGGOTA_KEYS, BerlakuInput, Badge, DOC_TYPES, LEGAL_DOC, ADART, COMPANY_PROFILE, CompanyProfileGuide, CpChecklist, CpStatus, DOKUMENTASI, DokumenStatusBadge, LegalDocField, LegalStatusFields, legalVerifikasiLabel, docAccept, docTypeOk, ErrorBox, KEMANTREN, LinkInputs, Loading, MemberInputs, Modal, Spinner, fmtDate, fmtSize, useFetch, useToast } from '../ui';
+import { onLive } from '../live';
 import { ChangePassword, PasswordInput, Shell } from './AdminAuth';
+import { ConfirmPasswordStatus, PasswordChecklist, usePasswordForm } from '../password';
 import { useTheme } from '../theme';
 
 export function PortalLogin() {
@@ -39,14 +41,23 @@ export function PortalForgot() {
 export function PortalReset() {
   const [sp] = useSearchParams(); const nav = useNavigate(); const toast = useToast();
   const [p, setP] = useState(''); const [c, setC] = useState(''); const [err, setErr] = useState(''); const [busy, setBusy] = useState(false);
+  const [ctx, setCtx] = useState<string[]>([]);
+  useEffect(() => { let live = true; const token = sp.get('token'); if (token) api<any>(`/portal/reset-context?token=${encodeURIComponent(token)}`).then((x) => live && setCtx([x.username].filter(Boolean))).catch(() => {}); return () => { live = false; }; }, [sp]);
+  const pw = usePasswordForm(p, c, ctx);
   const go = async (e: React.FormEvent) => {
-    e.preventDefault(); if (busy) return; if (p !== c) return setErr('Konfirmasi password tidak sama'); setBusy(true); setErr('');
+    e.preventDefault(); if (busy || !pw.ready) return; setBusy(true); setErr('');
     try { await api('/portal/reset', { body: { token: sp.get('token'), password: p } }); toast('Password berhasil diubah. Silakan login.'); nav('/ormas-login'); } catch (x: any) { setErr(x.message); } finally { setBusy(false); }
   };
   return (
     <Shell title="Buat Password Baru">
-      <form onSubmit={go} className="space-y-4"><PasswordInput id="rp" label="Password baru (min. 8 karakter)" value={p} onChange={setP} /><PasswordInput id="rc" label="Konfirmasi password" value={c} onChange={setC} />
-        {err && <p className="note-bad !text-bad" role="alert">{err}</p>}<button className="btn-p w-full" disabled={busy}>Simpan password</button></form>
+      <form onSubmit={go} className="space-y-4">
+        <PasswordInput id="rp" label="Password baru" value={p} onChange={setP} />
+        <PasswordChecklist value={p} ctx={ctx} />
+        <PasswordInput id="rc" label="Konfirmasi password" value={c} onChange={setC} />
+        <ConfirmPasswordStatus value={p} confirm={c} />
+        {err && <p className="note-bad !text-bad" role="alert">{err}</p>}
+        <button className="btn-p w-full" disabled={busy || !pw.ready}>Simpan password</button>
+      </form>
     </Shell>
   );
 }
@@ -57,8 +68,17 @@ const KEYS = ['bentuk', 'bidang_kegiatan', 'kemantren', 'nama_ketua', 'sekretari
 export function usePortalAuth() {
   const nav = useNavigate();
   const [me, setMe] = useState<any>(null); const [err, setErr] = useState('');
-  const load = useCallback(() => api('/portal/me').then(setMe).catch((e) => (e.status === 401 ? nav('/ormas-login', { replace: true }) : setErr(e.message))), [nav]);
-  useEffect(() => { load(); }, [load]);
+  const load = useCallback(() => api('/portal/me')
+    .then((x: any) => setMe((prev: any) => (JSON.stringify(prev) === JSON.stringify(x) ? prev : x)))
+    .catch((e: any) => (e.status === 401 ? nav('/ormas-login', { replace: true }) : setErr(e.message))), [nav]);
+  const aktif = !!me;
+  useEffect(() => {
+    load();
+    // Hanya segarkan bila sesi sudah aktif; data yang identik tidak mengubah state,
+    // sehingga formulir yang sedang disunting tidak ikut ter-reset.
+    if (!aktif) return;
+    return onLive(load);
+  }, [load, aktif]);
   return { me, err, load };
 }
 
@@ -104,10 +124,28 @@ export function PortalHome() {
   }, [me, loc.hash]);
   if (err) return <div className="p-6"><ErrorBox text={err} retry={load} /></div>;
   if (!me) return <Loading />;
-  if (me.must_change) return <ChangePassword path="/portal/change-password" onDone={load} />;
+  if (me.must_change) return <ChangePassword path="/portal/change-password" onDone={load} ctx={[me.username].filter(Boolean)} />;
   const maxMb = meta?.max_pdf_mb || 20;
+  // Setiap kolom/file yang diusulkan punya status masing-masing. Yang sudah disetujui terkunci.
+  const itemOf = (k: string) => me.perubahan_items?.find((x: any) => x.item_key === k);
+  // Usulan baru boleh dibuat walau nilai lama sudah disetujui; yang diblokir hanya usulan yang masih menunggu.
+  const bisaUbah = (k: string) => itemOf(k)?.status !== 'menunggu';
+  const statusItem = (k: string) => {
+    const it = itemOf(k); if (!it) return null;
+    const kode = it.status === 'terverifikasi' ? 'disetujui' : it.status === 'perlu_perbaikan' ? 'perlu_perbaikan' : it.perlu_verifikasi_ulang ? 'menunggu_ulang' : 'menunggu';
+    return <span className="ml-2 inline-flex flex-wrap items-center gap-1"><DokumenStatusBadge status={kode} />{it.status === 'perlu_perbaikan' && it.catatan && <span className="text-xs text-bad">Perlu perbaikan: {it.catatan}</span>}</span>;
+  };
+  const statusDok = (d: any) => {
+    const kode = d.status_verifikasi === 'perlu_perbaikan' ? 'perlu_perbaikan'
+      : !d.pending && (d.status_verifikasi === 'terverifikasi' || !d.status_verifikasi) ? 'disetujui'
+      : d.perlu_verifikasi_ulang ? 'menunggu_ulang' : 'menunggu';
+    return <DokumenStatusBadge status={kode} />;
+  };
+  // Berkas resmi yang sudah disetujui tetap bisa diusulkan versi baru; berkas lama tidak berubah sampai admin menyetujui.
+  const bisaGantiDok = (d?: any) => !d || !d.pending || d.status_verifikasi === 'perlu_perbaikan';
   const set = (k: string, v: any) => setF((p: any) => ({ ...p, [k]: v }));
-  const T = (k: string, label: string, o: any = {}) => <div className={o.span ? 'md:col-span-2' : ''}><label className="lbl" htmlFor={k}>{label}</label><input id={k} type={o.type || 'text'} className="inp" placeholder={o.ph} maxLength={o.max} value={f[k] ?? ''} onChange={(e) => set(k, e.target.value)} /></div>;
+  const L = (k: string, label: any) => <>{label}{statusItem(k)}</>;
+  const T = (k: string, label: string, o: any = {}) => <div className={o.span ? 'md:col-span-2' : ''}><label className="lbl" htmlFor={k}>{L(k, label)}</label><input id={k} type={o.type || 'text'} className="inp" placeholder={o.ph} maxLength={o.max} value={f[k] ?? ''} disabled={!bisaUbah(k)} onChange={(e) => set(k, e.target.value)} /></div>;
   const H = (t: string) => <h3 className="form-h">{t}</h3>;
   const pick = (j: string, x?: File) => {
     if (!x) return; if (!docTypeOk(j, x)) return toast(`"${x.name}" format tidak didukung${j === 'company_profile' ? ' (PDF, PPT, atau PPTX)' : ' (harus PDF)'}`, false); if (x.size > maxMb * 1048576) return toast(`"${x.name}" melebihi ${maxMb} MB`, false);
@@ -118,6 +156,7 @@ export function PortalHome() {
     const tot = f.anggota_total === '' ? null : +f.anggota_total; const rinci = ['anggota_perempuan', 'anggota_lansia', 'anggota_disabilitas'];
     if (tot == null && rinci.some((k) => f[k] !== '')) return toast('Isi juga jumlah total anggota', false);
     if (tot != null && rinci.some((k) => f[k] !== '' && +f[k] > tot)) return toast('Rincian anggota tidak boleh lebih besar dari jumlah total', false);
+    if (String(f.legal_status ?? '') === 'ya' && !files.legal && !me.docs?.some((d: any) => d.jenis_dokumen === LEGAL_DOC[0])) return toast('PDF Legal Standing wajib diunggah oleh ormas untuk status "Sudah Memiliki".', false);
     setBusy(true);
     const fd = new FormData(); KEYS.forEach((k) => fd.append(k, String(f[k] ?? ''))); Object.entries(files).forEach(([j, x]) => fd.append(j, x)); if (logo) fd.append('logo', logo); if (rmLogo) fd.append('remove_logo', '1');
     try {
@@ -142,9 +181,9 @@ export function PortalHome() {
           {H('Identitas')}
           <div id="sec-identitas" className="md:col-span-2 scroll-mt-28" />
           {T('bentuk', 'Bentuk', { ph: 'Mis. Perkumpulan, Yayasan' })}
-          <div><label className="lbl" htmlFor="km">Kemantren</label><select id="km" className="inp" value={f.kemantren ?? ''} onChange={(e) => set('kemantren', e.target.value)}><option value="">Pilih kemantren</option>{KEMANTREN.map((k) => <option key={k}>{k}</option>)}</select></div>
+          <div><label className="lbl" htmlFor="km">{L('kemantren', 'Kemantren')}</label><select id="km" className="inp" value={f.kemantren ?? ''} disabled={!bisaUbah('kemantren')} onChange={(e) => set('kemantren', e.target.value)}><option value="">Pilih kemantren</option>{KEMANTREN.map((k) => <option key={k}>{k}</option>)}</select></div>
           {T('bidang_kegiatan', 'Bidang kegiatan', { span: true, max: 300 })}
-          <div className="md:col-span-2"><label className="lbl" htmlFor="lg">Logo ormas</label><input id="lg" type="file" accept="image/png,image/jpeg,image/webp" className="text-sm" onChange={(e) => setLogo(e.target.files?.[0] || null)} />{me.has_logo && !logo && <label className="mt-1 flex items-center gap-2 text-xs"><input type="checkbox" checked={rmLogo} onChange={(e) => setRmLogo(e.target.checked)} />Hapus logo saat ini</label>}</div>
+          <div className="md:col-span-2"><label className="lbl" htmlFor="lg">{L('logo', 'Logo ormas')}</label><input id="lg" type="file" accept="image/png,image/jpeg,image/webp" className="text-sm" disabled={!bisaUbah('logo')} onChange={(e) => setLogo(e.target.files?.[0] || null)} />{me.has_logo && !logo && <label className="mt-1 flex items-center gap-2 text-xs"><input type="checkbox" checked={rmLogo} disabled={!bisaUbah('logo')} onChange={(e) => setRmLogo(e.target.checked)} />Hapus logo saat ini</label>}</div>
           {H('Nama Pengurus')}
           <div id="sec-pengurus" className="md:col-span-2 scroll-mt-28" />
           {T('nama_ketua', 'Ketua')}{T('sekretaris', 'Sekretaris')}{T('bendahara', 'Bendahara')}
@@ -154,24 +193,34 @@ export function PortalHome() {
           {T('telepon_ormas', 'Nomor telepon resmi ormas', { type: 'tel', ph: '0274 000 0000', max: 25 })}
           <p className="text-xs text-muted md:col-span-2">Nomor ketua ditampilkan tersamarkan di katalog publik; nomor telepon ormas ditampilkan lengkap.</p>
           {T('email_ormas', 'Email ormas (dipakai untuk pemulihan password)', { type: 'email', span: true })}
-          <div className="md:col-span-2"><label className="lbl" htmlFor="al">Alamat kantor / sekretariat <span className="font-normal text-muted">(tulis selengkap mungkin, dipakai untuk peta di halaman publik)</span></label><textarea id="al" rows={2} maxLength={500} className="inp" value={f.alamat ?? ''} onChange={(e) => set('alamat', e.target.value)} /></div>
+          <div className="md:col-span-2"><label className="lbl" htmlFor="al">{L('alamat', <>Alamat kantor / sekretariat <span className="font-normal text-muted">(tulis selengkap mungkin, dipakai untuk peta di halaman publik)</span></>)}</label><textarea id="al" rows={2} maxLength={500} className="inp" value={f.alamat ?? ''} disabled={!bisaUbah('alamat')} onChange={(e) => set('alamat', e.target.value)} /></div>
           {H('Jumlah Anggota')}
           <div id="sec-anggota" className="md:col-span-2 scroll-mt-28" />
-          <MemberInputs f={f} set={set} />
+          <MemberInputs f={f} set={set} bisaUbah={bisaUbah} />
           {H('Legal Standing')}
           <div id="sec-legal" className="md:col-span-2 scroll-mt-28" />
-          <LegalStatusFields f={f} set={set} />
+          <LegalStatusFields f={f} set={set} bisaUbah={bisaUbah} statusOf={statusItem} />
+          {String(f.legal_status ?? '') === 'ya' && <>
+            {!files.legal && !me.docs?.some((d: any) => d.jenis_dokumen === LEGAL_DOC[0]) && <p className="note-warn md:col-span-2 !text-xs"><b>Sudah Memiliki — Perlu Diunggah.</b> Status kepemilikan tidak menggantikan PDF Legal Standing. Unggah berkas di bawah; setelah itu status menjadi <b>Menunggu Verifikasi</b> sampai admin memeriksanya.</p>}
+            <LegalDocField dokumen={me.docs?.find((d: any) => d.jenis_dokumen === LEGAL_DOC[0])} selected={files.legal} maxMb={maxMb}
+              onPick={(x) => setFiles((p: any) => ({ ...p, legal: x }))}
+              onRemove={() => setFiles((p: any) => { const n = { ...p }; delete n.legal; return n; })}
+              readUrl={(docId) => `/api/portal/files/${docId}`} />
+          </>}
           {H('SKTO')}
           <div id="sec-skto" className="md:col-span-2 scroll-mt-28" />
-          {T('skto_nomor', 'Nomor')}{T('skto_tahun', 'Tahun', { max: 4, ph: '2024' })}<BerlakuInput id="skto_berlaku_sd" label="Berlaku s/d" value={f.skto_berlaku_sd ?? ''} onChange={(v) => set('skto_berlaku_sd', v)} />
+          {T('skto_nomor', 'Nomor')}{T('skto_tahun', 'Tahun', { max: 4, ph: '2024' })}<BerlakuInput id="skto_berlaku_sd" label="Berlaku s/d" value={f.skto_berlaku_sd ?? ''} onChange={(v) => set('skto_berlaku_sd', v)} bisaUbah={bisaUbah} status={statusItem('skto_berlaku_sd')} />
           {H(`Dokumen PDF (maks. ${maxMb} MB per file)`)}
           <div id="sec-dokumen" className="md:col-span-2 scroll-mt-28" />
           <div className="grid gap-3 md:col-span-2 md:grid-cols-2">
-            {DOC_TYPES.map(([j, l]) => { const cur = me.docs.find((d: any) => d.jenis_dokumen === j); return (
+            {DOC_TYPES.map(([j, l]) => { const cur = me.docs.find((d: any) => d.jenis_dokumen === j); const bisa = bisaGantiDok(cur); return (
               <div key={j} className={`drop ${files[j] || cur ? 'drop-on' : ''}`}>
-                <label className="lbl" htmlFor={'f_' + j}>{l}</label>
-                <input id={'f_' + j} type="file" accept="application/pdf" className="w-full text-xs" onChange={(e) => { pick(j, e.target.files?.[0]); e.target.value = ''; }} />
-                <p className="mt-1 text-xs text-muted">{files[j] ? <>Akan diunggah: <b>{files[j].name}</b> ({fmtSize(files[j].size)}) <button type="button" className="text-bad underline" onClick={() => setFiles((p) => { const n = { ...p }; delete n[j]; return n; })}>batal</button></> : cur ? <>Tersimpan: {cur.nama_file} ({fmtSize(cur.ukuran_file)}){cur.pending ? ' · menunggu verifikasi admin' : ''}. Pilih file baru untuk mengganti.</> : 'Belum diunggah'}</p>
+                <label className="lbl" htmlFor={'f_' + j}>{l} {cur && statusDok(cur)}</label>
+                <input id={'f_' + j} type="file" accept="application/pdf" className="w-full text-xs" disabled={!bisa} onChange={(e) => { pick(j, e.target.files?.[0]); e.target.value = ''; }} />
+                <p className="mt-1 text-xs text-muted">{files[j] ? <>Akan diunggah: <b>{files[j].name}</b> ({fmtSize(files[j].size)}) <button type="button" className="text-bad underline" onClick={() => setFiles((p) => { const n = { ...p }; delete n[j]; return n; })}>batal</button></>
+                  : cur ? <>Tersimpan: {cur.nama_file} ({fmtSize(cur.ukuran_file)}). {bisa ? 'Pilih file baru untuk mengusulkan versi baru (berkas resmi tetap dipakai sampai disetujui admin).' : 'Masih menunggu verifikasi admin.'}</>
+                    : 'Belum diunggah'}</p>
+                {cur?.status_verifikasi === 'perlu_perbaikan' && cur.catatan && <p className="note-bad mt-1 !text-xs"><b>Perlu perbaikan:</b> {cur.catatan}</p>}
                 {cur && <button type="button" className="mt-1 text-xs font-semibold text-link underline" onClick={() => setView(view?.id === cur.id ? null : cur)}><ExternalLink size={12} className="mr-1 inline" />{view?.id === cur.id ? 'Tutup PDF' : 'Lihat PDF tersimpan'}</button>}
               </div>); })}
           </div>
@@ -179,18 +228,20 @@ export function PortalHome() {
           <div id="sec-dokumen-tambahan" className="md:col-span-2 scroll-mt-28" />
           <div id="sec-company-profile" className="md:col-span-2 scroll-mt-28" />
         <div className="grid gap-3 md:col-span-2 md:grid-cols-2">
-          {[ADART, COMPANY_PROFILE].map(([j, l]) => { const cur = me.docs.find((d: any) => d.jenis_dokumen === j); return (
+          {[ADART, COMPANY_PROFILE].map(([j, l]) => { const cur = me.docs.find((d: any) => d.jenis_dokumen === j); const bisa = bisaGantiDok(cur); return (
             <div key={j} className={`drop ${files[j] || cur ? 'drop-on' : ''}`}>
-              <label className="lbl" htmlFor={'f_' + j}>{l}{j === 'company_profile' ? ' (PDF / PPT / PPTX, tampil terbuka di katalog)' : ' (PDF)'}</label>
-              <input id={'f_' + j} type="file" accept={docAccept(j)} className="w-full text-xs" onChange={(e) => { pick(j, e.target.files?.[0]); e.target.value = ''; }} />
-              <p className="mt-1 text-xs text-muted">{files[j] ? <>Akan diunggah: <b>{files[j].name}</b> ({fmtSize(files[j].size)}) <button type="button" className="text-bad underline" onClick={() => setFiles((p) => { const n = { ...p }; delete n[j]; return n; })}>batal</button></> : cur ? <>Tersimpan: {cur.nama_file} ({fmtSize(cur.ukuran_file)}){cur.pending && ' · menunggu verifikasi'}</> : 'Belum diunggah'}</p>
+              <label className="lbl" htmlFor={'f_' + j}>{l}{j === 'company_profile' ? ' (PDF / PPT / PPTX, tampil terbuka di katalog)' : ' (PDF)'} {cur && statusDok(cur)}</label>
+              <input id={'f_' + j} type="file" accept={docAccept(j)} className="w-full text-xs" disabled={!bisa} onChange={(e) => { pick(j, e.target.files?.[0]); e.target.value = ''; }} />
+              <p className="mt-1 text-xs text-muted">{files[j] ? <>Akan diunggah: <b>{files[j].name}</b> ({fmtSize(files[j].size)}) <button type="button" className="text-bad underline" onClick={() => setFiles((p) => { const n = { ...p }; delete n[j]; return n; })}>batal</button></>
+                : cur ? <>Tersimpan: {cur.nama_file} ({fmtSize(cur.ukuran_file)}). {bisa ? 'Pilih file baru untuk mengusulkan versi baru (berkas resmi tetap dipakai sampai disetujui admin).' : 'Masih menunggu verifikasi admin.'}</> : 'Belum diunggah'}</p>
+              {cur?.status_verifikasi === 'perlu_perbaikan' && cur.catatan && <p className="note-bad mt-1 !text-xs"><b>Perlu perbaikan:</b> {cur.catatan}</p>}
             </div>); })}
         </div>
         <CompanyProfileGuide />
         <div className="md:col-span-2"><CpStatus cpBagian={f.cp_bagian} hasFile={me.docs.some((d: any) => d.jenis_dokumen === 'company_profile')} /></div>
-        <CpChecklist value={f.cp_bagian ?? ''} onChange={(v) => set('cp_bagian', v)} />
+        <CpChecklist value={f.cp_bagian ?? ''} onChange={(v) => set('cp_bagian', v)} bisaUbah={bisaUbah} statusOf={statusItem} />
         {H('Tautan Dokumentasi dan Media Sosial (opsional)')}
-          <LinkInputs f={f} set={set} />
+          <LinkInputs f={f} set={set} bisaUbah={bisaUbah} />
 
           {view && <iframe title={view.nama_file} src={`/api/portal/files/${view.id}`} className="h-[60vh] w-full rounded-xl border border-line bg-white md:col-span-2" />}
           <div className="flex justify-end md:col-span-2"><button className="btn-p" disabled={busy}><Save size={16} /> {busy ? 'Menyimpan…' : 'Simpan perubahan'}</button></div>
@@ -202,14 +253,24 @@ export function PortalHome() {
 
 function PwModal({ onClose }: { onClose: () => void }) {
   const toast = useToast(); const [o, setO] = useState(''); const [p, setP] = useState(''); const [c, setC] = useState(''); const [err, setErr] = useState(''); const [busy, setBusy] = useState(false);
+  const [ctx, setCtx] = useState<string[]>([]);
+  useEffect(() => { let live = true; api<any>('/portal/me').then((x) => live && setCtx([x.username].filter(Boolean))).catch(() => {}); return () => { live = false; }; }, []);
+  const pw = usePasswordForm(p, c, ctx);
   const go = async (e: React.FormEvent) => {
-    e.preventDefault(); if (busy) return; if (p !== c) return setErr('Konfirmasi password tidak sama'); setBusy(true); setErr('');
+    e.preventDefault(); if (busy || !pw.ready) return; setBusy(true); setErr('');
     try { await api('/portal/change-password', { body: { old_password: o, new_password: p } }); toast('Password diperbarui'); onClose(); } catch (x: any) { setErr(x.message); setBusy(false); }
   };
   return (
     <Modal title="Ganti Password Portal" onClose={onClose}>
-      <form onSubmit={go} className="space-y-4"><PasswordInput id="po" label="Password saat ini" value={o} onChange={setO} /><PasswordInput id="pn" label="Password baru (min. 8 karakter)" value={p} onChange={setP} /><PasswordInput id="pc" label="Konfirmasi password baru" value={c} onChange={setC} />
-        {err && <p className="note-bad !text-bad" role="alert">{err}</p>}<div className="flex justify-end gap-2"><button type="button" className="btn-o" onClick={onClose}>Batal</button><button className="btn-p" disabled={busy}>Simpan</button></div></form>
+      <form onSubmit={go} className="space-y-4">
+        <PasswordInput id="po" label="Password saat ini" value={o} onChange={setO} />
+        <PasswordInput id="pn" label="Password baru" value={p} onChange={setP} />
+        <PasswordChecklist value={p} ctx={ctx} />
+        <PasswordInput id="pc" label="Konfirmasi password baru" value={c} onChange={setC} />
+        <ConfirmPasswordStatus value={p} confirm={c} />
+        {err && <p className="note-bad !text-bad" role="alert">{err}</p>}
+        <div className="flex justify-end gap-2"><button type="button" className="btn-o" onClick={onClose}>Batal</button><button className="btn-p" disabled={busy || !pw.ready}>Simpan</button></div>
+      </form>
     </Modal>
   );
 }

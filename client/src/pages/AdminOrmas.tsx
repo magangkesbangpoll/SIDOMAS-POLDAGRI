@@ -2,7 +2,7 @@ import React, { useEffect, useState } from 'react';
 import { Link, useSearchParams } from 'react-router-dom';
 import { Building2, ChevronDown, ChevronUp, Copy, Download, ExternalLink, Eye, FileText, KeyRound, TriangleAlert, Pencil, Plus, Search, Trash2, X } from 'lucide-react';
 import { api } from '../api';
-import { ANGGOTA_KEYS, BerlakuInput, Badge, Confirm, DOC_STATUS, DOC_TYPES, ADART, COMPANY_PROFILE, CompanyProfileGuide, CpChecklist, CpStatus, DOKUMENTASI, LegalBadge, LegalStatusFields, docAccept, docTypeOk, ExpBadge, InstagramIcon, KEMANTREN, LinkInputs, MemberInputs, VALIDASI, nf, rincian, tglIndo, Empty, ErrorBox, Modal, Pager, Skeleton, Spinner, fmtDate, fmtSize, qs, useDebounced, useFetch, useToast, WorkProgress } from '../ui';
+import { ANGGOTA_KEYS, BerlakuInput, Badge, Confirm, DOC_STATUS, DOC_TYPES, LEGAL_DOC, ADART, COMPANY_PROFILE, CompanyProfileGuide, CpChecklist, CpStatus, DOKUMENTASI, DokumenStatusBadge, LegalBadge, LegalDocField, LegalStatusFields, labelVerifikasiDokumen, legalVerifikasiLabel, docAccept, docTypeOk, ExpBadge, InstagramIcon, KEMANTREN, LinkInputs, MemberInputs, VALIDASI, nf, rincian, tglIndo, Empty, ErrorBox, Modal, Pager, Skeleton, Spinner, fmtDate, fmtSize, qs, useDebounced, useFetch, useToast, WorkProgress } from '../ui';
 import { useAuth } from './Admin';
 
 export function OrmasPage() {
@@ -69,8 +69,8 @@ function OrmasForm({ item, cats, meta, onClose, onSaved }: any) {
   const toast = useToast(); const edit = !!item.id; const maxMb = meta?.max_pdf_mb || 20;
   const [f, setF] = useState<any>(() => Object.fromEntries(KEYS.map((k) => [k, item[k] ?? DEFAULTS[k] ?? ''])));
   const [logo, setLogo] = useState<File | null>(null); const [rmLogo, setRmLogo] = useState(false);
-  const [files, setFiles] = useState<Record<string, File>>({}); const [docs, setDocs] = useState<any[]>([]); const [busy, setBusy] = useState(false); const [progress, setProgress] = useState('');
-  useEffect(() => { if (edit) api(`/admin/ormas/${item.id}`).then((d) => setDocs(d.docs)).catch(() => {}); }, []);
+  const [files, setFiles] = useState<Record<string, File>>({}); const [docs, setDocs] = useState<any[]>([]); const [legalDok, setLegalDok] = useState<any>(null); const [busy, setBusy] = useState(false); const [progress, setProgress] = useState('');
+  useEffect(() => { if (edit) api(`/admin/ormas/${item.id}`).then((d) => { setDocs(d.docs); setLegalDok(d.legal_dok?.[0] || null); }).catch(() => {}); }, []);
   const set = (k: string, v: any) => setF((p: any) => ({ ...p, [k]: v }));
   const T = (k: string, label: string, o: any = {}) => (
     <div className={o.span ? 'md:col-span-2' : ''}><label className="lbl" htmlFor={k}>{label}</label><input id={k} type={o.type || 'text'} list={o.list} className="inp" placeholder={o.ph} maxLength={o.max} value={f[k]} onChange={(e) => set(k, e.target.value)} /></div>
@@ -91,10 +91,17 @@ function OrmasForm({ item, cats, meta, onClose, onSaved }: any) {
     if (tot == null && ['anggota_perempuan', 'anggota_lansia', 'anggota_disabilitas'].some((k) => f[k] !== '')) return toast('Isi juga jumlah total anggota', false);
     if (tot != null && ['anggota_perempuan', 'anggota_lansia', 'anggota_disabilitas'].some((k) => f[k] !== '' && +f[k] > tot)) return toast('Rincian anggota tidak boleh lebih besar dari jumlah total', false);
     if (!edit && miss.length) return toast('Dokumen PDF wajib diunggah: ' + miss.map((m) => m[1]).join(', '), false);
+    if (files.legal && String(f.legal_status ?? '') !== 'ya') return toast('PDF Legal Standing hanya diunggah bila status kepemilikan "Sudah Memiliki".', false);
+    // Admin boleh menetapkan status "Sudah Memiliki" tanpa PDF; kewajiban unggah ada di ormas.
     setBusy(true); setProgress(f.nama_ormas);
     const fd = new FormData(); KEYS.forEach((k) => fd.append(k, String(f[k] ?? '')));
     Object.entries(files).forEach(([j, x]) => fd.append(j, x)); if (logo) fd.append('logo', logo); if (rmLogo) fd.append('remove_logo', '1');
-    try { const r = await api(edit ? `/admin/ormas/${item.id}` : '/admin/ormas', { method: edit ? 'PUT' : 'POST', form: fd }); toast(edit ? 'Perubahan disimpan' : 'Ormas berhasil ditambahkan'); onSaved(r); }
+    try {
+      const r = await api(edit ? `/admin/ormas/${item.id}` : '/admin/ormas', { method: edit ? 'PUT' : 'POST', form: fd });
+      toast(edit ? 'Perubahan disimpan' : 'Ormas berhasil ditambahkan');
+      if (r?.warning) toast(r.warning, false);
+      onSaved(r);
+    }
     catch (x: any) { toast(x.message, false); setBusy(false); }
     finally { setProgress(''); }
   };
@@ -123,6 +130,13 @@ function OrmasForm({ item, cats, meta, onClose, onSaved }: any) {
         <MemberInputs f={f} set={set} />
         {H('Legal Standing')}
         <LegalStatusFields f={f} set={set} />
+        {String(f.legal_status ?? '') === 'ya' && <>
+          {!files.legal && !legalDok && <p className="note-warn md:col-span-2 !text-xs"><b>Sudah Memiliki — Perlu Diunggah oleh ormas.</b> Admin tidak wajib mengunggah PDF. Bila admin mengunggah, berkas langsung terverifikasi; bila diunggah ormas, tetap menunggu verifikasi admin.</p>}
+          <LegalDocField dokumen={legalDok} selected={files.legal} maxMb={maxMb}
+            onPick={(x) => setFiles((p: any) => ({ ...p, legal: x }))}
+            onRemove={() => setFiles((p: any) => { const n = { ...p }; delete n.legal; return n; })}
+            readUrl={(docId) => `/api/admin/files/${docId}`} />
+        </>}
         {H('SKTO')}
         {T('skto_nomor', 'Nomor')}{T('skto_tahun', 'Tahun', { ph: '2024', max: 4 })}<BerlakuInput id="skto_berlaku_sd" label="Berlaku s/d" value={f.skto_berlaku_sd} onChange={(v) => set('skto_berlaku_sd', v)} />
         {H('Status')}
@@ -167,9 +181,12 @@ function OrmasForm({ item, cats, meta, onClose, onSaved }: any) {
 }
 
 function Detail({ id, onClose, onChanged }: { id: number; onClose: () => void; onChanged: () => void }) {
-  const me = useAuth(); const { data: o, error, reload } = useFetch<any>(`/admin/ormas/${id}`); const [view, setView] = useState<any>(null); const [ask, setAsk] = useState(false); const [acc, setAcc] = useState<any>(null);
+  const me = useAuth(); const toast = useToast(); const { data: o, error, reload } = useFetch<any>(`/admin/ormas/${id}`); const [view, setView] = useState<any>(null); const [ask, setAsk] = useState(false); const [acc, setAcc] = useState<any>(null); const [catForm, setCatForm] = useState<any>(null);
   const resetPortal = async () => { try { const r = await api(`/admin/ormas/${id}/portal-reset`, { method: 'POST', body: {} }); setAcc({ ...r, kode: o.kode_ormas }); setAsk(false); reload(); } catch (e: any) { alert(e.message); } };
   const row = (l: string, v: any) => <div className="min-w-0"><dt className="text-xs text-muted">{l}</dt><dd className="break-words text-sm font-semibold [overflow-wrap:anywhere]">{v || '-'}</dd></div>;
+  const kosong = (v: any) => v == null || v === false || (typeof v === 'string' && !v.trim());
+  // Field opsional yang kosong tidak boleh menampilkan label, tanda '-', atau keterangan kosong.
+  const rowOpsional = (l: string, v: any, node?: any) => kosong(v) ? null : row(l, node ?? v);
   const lbl = (j: string) => DOC_TYPES.find(([k]) => k === j)?.[1] || 'Dokumen lain';
   const wa = (n: string) => n ? <a className="text-link underline" target="_blank" rel="noreferrer" href={`https://wa.me/${n.replace(/\D/g, '').replace(/^0/, '62')}`}>{n}</a> : '';
   return (
@@ -177,22 +194,26 @@ function Detail({ id, onClose, onChanged }: { id: number; onClose: () => void; o
       {error ? <ErrorBox text={error} /> : !o ? <Skeleton rows={4} /> : (
         <div className="space-y-4">
           <div className="panel flex items-center gap-4">{o.has_logo ? <img src={`/api/logo/${o.kode_ormas}?v=${encodeURIComponent(o.updated_at)}`} className="h-16 w-16 shrink-0 rounded-2xl object-cover" alt="" /> : <span className="brand-mark h-16 w-16 !rounded-2xl"><Building2 /></span>}<div className="min-w-0"><p className="eyebrow">{o.kode_ormas}</p><h3 className="mt-1 text-xl font-bold leading-snug">{o.nama_ormas}</h3><div className="mt-2 flex flex-wrap gap-2"><Badge s={o.status_dokumen} /><span className="chip-n">{o.status_operasional}</span></div></div></div>
-          {o.pending && <PendingPanel o={o} onDone={() => { reload(); onChanged(); }} />}
+          {(o.pending || o.perubahan_items?.length || o.pending?.docs?.length) && <VerifikasiPerItemPanel o={o} onDone={() => { reload(); onChanged(); }} />}
+          <LegalVerifikasiPanel o={o} onDone={() => { reload(); onChanged(); }} />
           <dl className="grid gap-x-5 gap-y-4 sm:grid-cols-2 md:grid-cols-3">
             {row('Kategori', o.nama_kategori)}{row('Bentuk', o.bentuk)}{row('Kemantren', o.kemantren)}{row('Bidang kegiatan', o.bidang_kegiatan)}{row('Status validasi', o.validasi)}{row('Status dokumen', <Badge s={o.status_dokumen} />)}
             {row('Ketua', o.nama_ketua)}{row('Sekretaris', o.sekretaris)}{row('Bendahara', o.bendahara)}{row('Telepon pribadi ketua', wa(o.nomor_whatsapp_ketua))}{row('Telepon ormas', o.telepon_ormas)}{row('Email ormas', o.email_ormas)}{row('Alamat kantor / sekretariat', o.alamat)}
             {row('Legal standing', <><LegalBadge status={o.legal_status} />{(o.legal_status || '') === 'ya' && <div className="mt-1">{[o.legal_jenis, o.nomor_sk, o.legal_tahun && `Tahun ${o.legal_tahun}`, o.exp.legal.tgl ? `s/d ${tglIndo(o.exp.legal.tgl)}` : o.legal_berlaku_sd && `s/d ${o.legal_berlaku_sd}`].filter(Boolean).join(' · ') || '-'}<br /><ExpBadge e={o.exp.legal} full /></div>}</>)}{row('SKTO', <>{[o.skto_nomor, o.skto_tahun && `Tahun ${o.skto_tahun}`, o.exp.skto.tgl ? `s/d ${tglIndo(o.exp.skto.tgl)}` : o.skto_berlaku_sd && `s/d ${o.skto_berlaku_sd}`].filter(Boolean).join(' · ') || '-'}<br /><ExpBadge e={o.exp.skto} full /></>)}
-            {row('Jumlah anggota', nf(o.anggota_total))}{row('Perempuan', nf(o.anggota_perempuan))}{row('Lansia', nf(o.anggota_lansia))}{row('Disabilitas', nf(o.anggota_disabilitas))}
-            {row('Link dokumentasi', o.link_dokumentasi && <a className="text-link underline" target="_blank" rel="noreferrer" href={o.link_dokumentasi}>Buka tautan</a>)}{row('Instagram', o.link_instagram && <a className="inline-flex items-center gap-1 text-bad underline" target="_blank" rel="noreferrer" href={o.link_instagram}><InstagramIcon size={14} />Buka Instagram</a>)}
-            {row('Company Profile', <CpStatus cpBagian={o.cp_bagian} hasFile={o.docs.some((x: any) => x.jenis_dokumen === 'company_profile')} />)}
-            {row('YouTube', o.link_youtube && <a className="text-bad underline" target="_blank" rel="noreferrer" href={o.link_youtube}>Buka YouTube</a>)}{row('TikTok', o.link_tiktok && <a className="text-link underline" target="_blank" rel="noreferrer" href={o.link_tiktok}>Buka TikTok</a>)}
+            {row('Jumlah anggota', nf(o.anggota_total))}{rowOpsional('Perempuan', o.anggota_perempuan, nf(o.anggota_perempuan))}{rowOpsional('Lansia', o.anggota_lansia, nf(o.anggota_lansia))}{rowOpsional('Disabilitas', o.anggota_disabilitas, nf(o.anggota_disabilitas))}
+            {rowOpsional('Link dokumentasi', o.link_dokumentasi, <a className="text-link underline" target="_blank" rel="noreferrer" href={o.link_dokumentasi}>Buka tautan</a>)}
+            {rowOpsional('Instagram', o.link_instagram, <a className="inline-flex items-center gap-1 text-bad underline" target="_blank" rel="noreferrer" href={o.link_instagram}><InstagramIcon size={14} />Buka Instagram</a>)}
+            {rowOpsional('Company Profile', o.cp_bagian || (o.docs || []).some((x: any) => x.jenis_dokumen === 'company_profile'), <CpStatus cpBagian={o.cp_bagian} hasFile={(o.docs || []).some((x: any) => x.jenis_dokumen === 'company_profile')} />)}
+            {rowOpsional('YouTube', o.link_youtube, <a className="text-bad underline" target="_blank" rel="noreferrer" href={o.link_youtube}>Buka YouTube</a>)}
+            {rowOpsional('TikTok', o.link_tiktok, <a className="text-link underline" target="_blank" rel="noreferrer" href={o.link_tiktok}>Buka TikTok</a>)}
             {row('Status operasional', o.status_operasional)}{row('Status publikasi', o.status_publikasi)}{row('Diperbarui', fmtDate(o.updated_at))}
           </dl>
+          <div className="panel flex flex-wrap items-center justify-between gap-2 text-sm"><div><b>Catatan Admin</b><p className="mt-0.5 text-xs text-muted">Catatan tertulis dari pemeriksaan/tinjauan Anda tampil di dashboard ormas.</p></div>{me.perms.includes('manage_ormas') && <button className="btn-o py-1" onClick={() => setCatForm({ sumber: 'identitas', isi: '' })}><Plus size={14} /> Tambah catatan</button>}</div>
           {o.catatan_verifikasi && <p className="panel text-sm"><b>Catatan verifikasi:</b> {o.catatan_verifikasi}</p>}
           <div className="panel text-sm"><div className="flex flex-wrap items-center justify-between gap-2"><div><h4 className="font-semibold"><KeyRound size={14} className="mr-1 inline" />Akun portal ormas (untuk mengubah biodata)</h4><p className="text-xs text-muted">{o.portal ? <>Username: <b>{o.portal.username}</b> · login terakhir: {o.portal.last_login ? fmtDate(o.portal.last_login) : 'belum pernah'}{o.portal.must_change ? ' · password awal belum diganti ormas' : ''}</> : 'Belum dibuat'}</p></div>{me.perms.includes('manage_ormas') && <button className="btn-o py-1" onClick={() => setAsk(true)}>{o.portal ? 'Atur ulang password' : 'Buat akun'}</button>}</div></div>
           <div><h4 className="mb-2 font-semibold">Dokumen PDF</h4>
-            <ul className="divide-y divide-line overflow-hidden rounded-xl border border-line">{DOC_TYPES.map(([j, l]) => { const d = o.docs.find((x: any) => x.jenis_dokumen === j); return (
-              <li key={j} className="flex flex-wrap items-center justify-between gap-2 p-3 text-sm"><span><FileText size={14} className={`mr-1 inline ${d ? 'text-bad' : 'text-muted/40'}`} /><b>{l}</b><span className="block text-xs text-muted">{d ? `${d.nama_file} · ${fmtSize(d.ukuran_file)} · ${fmtDate(d.uploaded_at)}` : 'Belum diunggah'}</span></span>
+            <ul className="divide-y divide-line overflow-hidden rounded-xl border border-line">{DOC_TYPES.map(([j, l]) => { const d = o.docs.find((x: any) => x.jenis_dokumen === j); const vv = o.dokumen_verifikasi?.items?.find((x: any) => x.kode === j); return (
+              <li key={j} className="flex flex-wrap items-center justify-between gap-2 p-3 text-sm"><span><FileText size={14} className={`mr-1 inline ${d ? 'text-bad' : 'text-muted/40'}`} /><b>{l}</b> {vv && <DokumenStatusBadge status={vv.status_verifikasi} />}<span className="block text-xs text-muted">{d ? `${d.nama_file} · ${fmtSize(d.ukuran_file)} · ${fmtDate(d.uploaded_at)}` : 'Belum diunggah'}</span>{vv?.status_verifikasi === 'perlu_perbaikan' && vv.catatan && <span className="mt-1 block text-xs text-bad"><b>Perlu perbaikan:</b> {vv.catatan}</span>}</span>
                 {d && me.perms.includes('view_docs') && <span className="flex gap-2"><button className="btn-p py-1" onClick={() => setView(view?.id === d.id ? null : d)}><ExternalLink size={14} /> Buka PDF</button><a className="btn-o py-1" href={`/api/admin/files/${d.id}?dl=1`}><Download size={14} /> Download</a></span>}</li>); })}
               {(() => { const d = o.docs.find((x: any) => x.jenis_dokumen === 'dokumentasi'); return d ? <li className="flex flex-wrap items-center justify-between gap-2 p-3 text-sm"><span><FileText size={14} className="mr-1 inline text-bad" /><b>Dokumentasi Kegiatan</b><span className="block text-xs text-muted">{d.nama_file} · {fmtSize(d.ukuran_file)} · {fmtDate(d.uploaded_at)}</span></span>{me.perms.includes('view_docs') && <span className="flex gap-2"><button className="btn-p py-1" onClick={() => setView(view?.id === d.id ? null : d)}><ExternalLink size={14} /> Buka PDF</button><a className="btn-o py-1" href={`/api/admin/files/${d.id}?dl=1`}><Download size={14} /> Download</a></span>}</li> : null; })()}
               {[ADART, COMPANY_PROFILE].map(([j, l]) => { const d = o.docs.find((x: any) => x.jenis_dokumen === j); return d ? <li key={j} className="flex flex-wrap items-center justify-between gap-2 p-3 text-sm"><span><FileText size={14} className="mr-1 inline text-bad" /><b>{l}{j === 'company_profile' ? ' (terbuka untuk publik)' : ''}</b><span className="block text-xs text-muted">{d.nama_file} · {fmtSize(d.ukuran_file)} · {fmtDate(d.uploaded_at)}</span></span>{me.perms.includes('view_docs') && <a className="btn-o py-1" href={`/api/admin/files/${d.id}?dl=1`}><Download size={14} /> Download</a>}</li> : null; })}
@@ -202,13 +223,142 @@ function Detail({ id, onClose, onChanged }: { id: number; onClose: () => void; o
         </div>)}
       {ask && <Confirm title="Atur ulang password portal" text="Password portal ormas ini akan diganti dengan password baru. Password lama langsung tidak berlaku dan ormas diminta menggantinya saat login pertama. Lanjutkan?" onYes={resetPortal} onNo={() => setAsk(false)} />}
       {acc && <PortalCredModal acc={acc} onClose={() => setAcc(null)} />}
+      {catForm && <CatatanAdminForm id={id} item={catForm} onClose={() => setCatForm(null)} onSaved={() => { setCatForm(null); reload(); onChanged(); }} />}
+    </Modal>
+  );
+}
+
+// Kepemilikan, unggahan, dan verifikasi Legal Standing ditampilkan terpisah.
+function LegalVerifikasiPanel({ o, onDone }: { o: any; onDone: () => void }) {
+  const me = useAuth(); const toast = useToast(); const [catatan, setCatatan] = useState(''); const [busy, setBusy] = useState(false);
+  const dok = o.legal_dok?.[0] || null;
+  const status = legalVerifikasiLabel(dok?.status_verifikasi, !!dok?.pending);
+  const ya = String(o.legal_status || '') === 'ya';
+  const verifikasi = async (statusVerifikasi: 'terverifikasi' | 'perlu_perbaikan') => {
+    if (!dok || busy) return;
+    if (statusVerifikasi === 'perlu_perbaikan' && !catatan.trim()) return toast('Tulis alasan perbaikan terlebih dahulu.', false);
+    setBusy(true);
+    try {
+      const r = await api(`/admin/ormas/${o.id}/dok/${dok.id}/verifikasi`, { method: 'POST', body: { status: statusVerifikasi, catatan }, timeoutMs: 300000 });
+      toast(statusVerifikasi === 'terverifikasi' ? 'Legal Standing terverifikasi.' : 'Perlu perbaikan terkirim ke ormas.');
+      if (r?.warning) toast(r.warning, false);
+      setCatatan(''); onDone();
+    } catch (x: any) { toast(x.message, false); } finally { setBusy(false); }
+  };
+  return (
+    <div className={`panel text-sm ${ya && !dok ? 'border-warn/50' : ''}`}>
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <div><h4 className="font-semibold">Dokumen Legal Standing</h4>
+          <p className="mt-0.5 text-xs text-muted">Kepemilikan: <LegalBadge status={o.legal_status} /> {dok ? <>· Status berkas: <b className={status === 'Terverifikasi' ? 'text-ok' : status === 'Perlu Perbaikan' ? 'text-bad' : 'text-warn'}>{status}</b></> : ya ? <>· <b className="text-warn">Sudah Memiliki — Perlu Diunggah</b></> : '· tidak wajib diunggah'}</p></div>
+        {dok && me.perms.includes('view_docs') && <span className="flex gap-2"><a className="btn-o py-1" href={`/api/admin/files/${dok.id}`} target="_blank" rel="noreferrer"><ExternalLink size={13} /> Buka PDF</a><a className="btn-o py-1" href={`/api/admin/files/${dok.id}?dl=1`}><Download size={13} /> Download</a></span>}
+      </div>
+      {ya && !dok && <p className="note-warn mt-2 !text-xs">Status <b>Sudah Memiliki</b> telah ditetapkan, tetapi PDF belum ada. <b>Ormas wajib mengunggahnya</b>; persentase kelengkapan belum 100 sampai berkas diunggah ormas dan diverifikasi admin. Admin boleh mengunggah lewat <b>Edit</b> dan berkas langsung terverifikasi.</p>}
+      {dok && <p className="mt-1 text-xs text-muted">Berkas terakhir: {dok.nama_file} · {fmtDate(dok.uploaded_at)}{dok.pending ? ` · ${status}` : ' · terverifikasi'}{(dok.catatan_verifikasi || dok.catatan) ? <span className="mt-1 block text-bad"><b>Alasan perbaikan:</b> {dok.catatan_verifikasi || dok.catatan}</span> : null}</p>}
+      {dok?.pending && ya && me.perms.includes('manage_ormas') && <div className="mt-3 space-y-2">
+        <textarea className="inp" rows={2} maxLength={1000} placeholder="Catatan untuk ormas (wajib bila perlu perbaikan, opsional bila terverifikasi)" value={catatan} onChange={(e) => setCatatan(e.target.value)} />
+        <div className="flex flex-wrap gap-2"><button className="btn-p py-1" disabled={busy} onClick={() => verifikasi('terverifikasi')}>Tandai Terverifikasi</button><button className="btn-o py-1 !border-bad/50 !text-bad" disabled={busy} onClick={() => verifikasi('perlu_perbaikan')}>Minta Perbaikan</button></div>
+        <p className="text-[11px] text-muted">Hanya berkas yang diunggah ormas yang perlu verifikasi. Unggahan admin langsung terverifikasi. Catatan perbaikan ikut tampil di dashboard ormas.</p>
+      </div>}
+    </div>
+  );
+}
+
+const SUMBER_CATATAN: [string, string][] = [
+  ['pendaftaran', 'Pemeriksaan pendaftaran'], ['identitas', 'Verifikasi identitas'], ['company_profile', 'Tinjauan Company Profile'],
+  ['legal', 'Tinjauan Legal Standing'], ['dokumen', 'Tinjauan dokumen'], ['laporan', 'Tinjauan laporan tahunan'],
+  ['revisi', 'Permintaan revisi'], ['instruksi', 'Instruksi khusus'],
+];
+
+function CatatanAdminForm({ id, item, onClose, onSaved }: { id: number; item: any; onClose: () => void; onSaved: () => void }) {
+  const toast = useToast(); const [f, setF] = useState(item); const [busy, setBusy] = useState(false);
+  const submit = async (e: React.FormEvent) => {
+    e.preventDefault(); if (busy) return;
+    if (String(f.isi || '').trim().length < 3) return toast('Isi catatan minimal 3 karakter', false);
+    setBusy(true);
+    try { await api(`/admin/ormas/${id}/catatan`, { method: 'POST', body: f }); toast('Catatan tersimpan dan tampil di dashboard ormas'); onSaved(); }
+    catch (x: any) { toast(x.message, false); } finally { setBusy(false); }
+  };
+  return (
+    <Modal title="Tambah Catatan Admin" onClose={onClose}>
+      <form onSubmit={submit} className="space-y-3">
+        <div><label className="lbl" htmlFor="csumber">Sumber / kategori</label><select id="csumber" className="inp" value={f.sumber} onChange={(e) => setF({ ...f, sumber: e.target.value })}>{SUMBER_CATATAN.map(([v, l]) => <option key={v} value={v}>{l}</option>)}</select></div>
+        <div><label className="lbl" htmlFor="cisi">Isi catatan untuk ormas</label><textarea id="cisi" className="inp" rows={5} maxLength={2000} required autoFocus placeholder="Tuliskan hasil tinjauan atau instruksi yang harus ditindaklanjuti ormas…" value={f.isi} onChange={(e) => setF({ ...f, isi: e.target.value })} /></div>
+        <p className="text-[11px] text-muted">Catatan baru membuat riwayat baru; catatan lama tetap tersimpan dan ditampilkan berurutan dari yang terbaru.</p>
+        <div className="flex justify-end gap-2"><button type="button" className="btn-o" onClick={onClose}>Batal</button><button className="btn-p" disabled={busy}>{busy ? 'Menyimpan…' : 'Simpan catatan'}</button></div>
+      </form>
     </Modal>
   );
 }
 
 const FIELD_LABELS: [string, string][] = [['bentuk', 'Bentuk'], ['bidang_kegiatan', 'Bidang kegiatan'], ['kemantren', 'Kemantren'], ['nama_ketua', 'Ketua'], ['sekretaris', 'Sekretaris'], ['bendahara', 'Bendahara'], ['nomor_whatsapp_ketua', 'Telepon pribadi ketua'], ['telepon_ormas', 'Telepon ormas'], ['email_ormas', 'Email ormas'], ['alamat', 'Alamat kantor / sekretariat'], ['legal_status', 'Legal standing: status kepemilikan'], ['legal_jenis', 'Legal standing: jenis'], ['nomor_sk', 'Legal standing: nomor'], ['legal_tahun', 'Legal standing: tahun'], ['legal_berlaku_sd', 'Legal standing: berlaku s/d'], ['skto_nomor', 'SKTO: nomor'], ['skto_tahun', 'SKTO: tahun'], ['skto_berlaku_sd', 'SKTO: berlaku s/d'], ['anggota_total', 'Jumlah total anggota'], ['anggota_perempuan', 'Anggota perempuan'], ['anggota_lansia', 'Anggota lansia'], ['anggota_disabilitas', 'Anggota disabilitas'], ['link_dokumentasi', 'Link dokumentasi'], ['link_instagram', 'Instagram'], ['link_youtube', 'YouTube'], ['link_tiktok', 'TikTok'], ['cp_bagian', 'Bagian Company Profile']];
 
-// Perubahan dari portal ormas yang menunggu verifikasi. Selama belum diverifikasi, katalog publik dan Google Drive tetap memakai data lama.
+// Satu baris keputusan: hanya mengirim ID item/dokumen ini ke server.
+function KeputusanBaris({ judul, dari, ke, status, catatanAwal, file, onKeputusan, onBuka }: {
+  judul: string; dari?: any; ke?: any; status?: string; catatanAwal?: string | null; file?: any;
+  onKeputusan: (status: 'terverifikasi' | 'perlu_perbaikan', catatan: string) => Promise<void>; onBuka?: () => void;
+}) {
+  const toast = useToast(); const [catatan, setCatatan] = useState(catatanAwal || ''); const [busy, setBusy] = useState(false);
+  const kode = status === 'terverifikasi' ? 'disetujui' : status === 'perlu_perbaikan' ? 'perlu_perbaikan' : 'menunggu';
+  const terkunci = status === 'terverifikasi';
+  const putus = async (v: 'terverifikasi' | 'perlu_perbaikan') => {
+    if (busy || terkunci) return;
+    if (v === 'perlu_perbaikan' && !catatan.trim()) return toast('Tulis alasan perbaikan untuk item ini terlebih dahulu.', false);
+    setBusy(true);
+    try { await onKeputusan(v, catatan.trim()); setCatatan(''); }
+    finally { setBusy(false); }
+  };
+  return (
+    <li className="rounded-xl border border-line bg-surface p-3 text-xs">
+      <div className="flex flex-wrap items-center justify-between gap-2"><b className="text-body">{judul}</b><DokumenStatusBadge status={kode} /></div>
+      {dari !== undefined && <p className="mt-1 break-words text-muted [overflow-wrap:anywhere]"><span className="line-through">{dari === '' ? '(kosong)' : String(dari)}</span> <span className="ml-1">→ <b className="[overflow-wrap:anywhere]">{ke === '' ? '(kosong)' : String(ke)}</b></span></p>}
+      {file && <div className="mt-1 flex flex-wrap items-center gap-2 text-muted"><FileText size={13} className="inline text-bad" /><span>{file.nama_file} · {fmtSize(file.ukuran_file)} · {fmtDate(file.uploaded_at)}</span>{onBuka && <button type="button" className="txt-link" onClick={onBuka}>Buka PDF</button>}</div>}
+      {catatanAwal && <p className="note-bad mt-1 !text-xs"><b>Alasan perbaikan:</b> {catatanAwal}</p>}
+      {!terkunci && <>
+        <textarea className="inp mt-2" rows={2} maxLength={1000} placeholder="Catatan khusus item ini (wajib bila minta perbaikan)" value={catatan} onChange={(e) => setCatatan(e.target.value)} />
+        <div className="mt-2 flex flex-wrap gap-2"><button type="button" className="btn-p py-1" disabled={busy} onClick={() => putus('terverifikasi')}>Setujui</button><button type="button" className="btn-o py-1 !border-bad/50 !text-bad" disabled={busy} onClick={() => putus('perlu_perbaikan')}>Tolak / Minta Perbaikan</button></div>
+      </>}
+    </li>
+  );
+}
+
+// Panel verifikasi: setiap dokumen/kolom/logo diputus independen satu per satu.
+function VerifikasiPerItemPanel({ o, onDone }: { o: any; onDone: () => void }) {
+  const toast = useToast(); const [view, setView] = useState<any>(null);
+  const items = o.perubahan_items || [];
+  const docs = o.pending?.docs || [];
+  const riwayat = o.riwayat_dokumen || [];
+  const lbl = (j: string) => [...DOC_TYPES, DOKUMENTASI, ADART, COMPANY_PROFILE, ['legal', 'Legal Standing'] as [string, string]].find(([k]) => k === j)?.[1] || 'Dokumen';
+  const kirim = async (url: string, status: 'terverifikasi' | 'perlu_perbaikan', catatan: string) => {
+    try {
+      const r = await api(url, { method: 'POST', body: { status, catatan }, timeoutMs: 300000 });
+      toast(status === 'terverifikasi' ? 'Item disetujui dan diterapkan.' : 'Permintaan perbaikan terkirim ke ormas.');
+      if (r?.warning) toast(r.warning, false);
+      onDone();
+    } catch (e: any) { toast(e.message, false); throw e; }
+  };
+  return (
+    <div className="note-info space-y-3">
+      <div><h4 className="font-semibold text-info">Verifikasi perubahan per item</h4>
+        <p className="text-xs text-muted">Setiap kolom, logo, dan berkas diputus sendiri-sendiri. Menyetujui atau menolak satu item tidak mengubah item lain. Status keseluruhan: <b>{o.dokumen_verifikasi?.label || labelVerifikasiDokumen(o.dokumen_verifikasi?.kode)}</b>.</p></div>
+      {items.length === 0 && docs.length === 0 && <p className="text-xs text-muted">Tidak ada item baru yang menunggu keputusan.</p>}
+      {items.length > 0 && <ul className="space-y-2">{items.map((it: any) => (
+        <KeputusanBaris key={`i${it.id}`} judul={it.label} dari={o[it.item_key] ?? ''} ke={it.nilai ?? ''} status={it.status} catatanAwal={it.catatan}
+          onKeputusan={(status, catatan) => kirim(`/admin/ormas/${o.id}/item/${it.id}/verifikasi`, status, catatan)} />
+      ))}</ul>}
+      {docs.length > 0 && <ul className="space-y-2">{docs.map((d: any) => (
+        <KeputusanBaris key={`d${d.id}`} judul={lbl(d.jenis_dokumen)} file={d} status={d.status_verifikasi} catatanAwal={d.catatan_verifikasi || d.catatan}
+          onBuka={() => setView(view?.id === d.id ? null : d)}
+          onKeputusan={(status, catatan) => kirim(`/admin/ormas/${o.id}/dok/${d.id}/verifikasi`, status, catatan)} />
+      ))}</ul>}
+      {view && <iframe title={view.nama_file} src={`/api/admin/files/${view.id}`} className="h-[55vh] w-full rounded-xl border border-line bg-surface" />}
+      {riwayat.length > 0 && <div className="rounded-xl border border-line bg-surface p-3"><b className="text-xs">Riwayat tindakan per item</b>
+        <ul className="mt-2 space-y-1 text-[11px] text-muted">{riwayat.map((r: any) => <li key={r.id} className="flex flex-wrap gap-x-2"><span className="font-semibold text-body">{r.nama_dokumen}</span><span>· {r.aksi === 'diganti' ? 'Diganti' : labelVerifikasiDokumen(r.aksi === 'setujui' ? 'disetujui' : r.aksi === 'tolak' ? 'perlu_perbaikan' : r.aksi === 'upload_ulang' ? 'menunggu_ulang' : 'menunggu')}</span>{r.catatan && <span>· {r.catatan}</span>}<span>· {r.oleh} · {fmtDate(r.created_at)}</span>{r.nama_file && <span>· {r.nama_file}</span>}</li>)}</ul>
+      </div>}
+    </div>
+  );
+}
+
+// Perubahan lama tanpa item per kolom (kompatibilitas). Tidak dipakai untuk data baru.
 function PendingPanel({ o, onDone }: { o: any; onDone: () => void }) {
   const me = useAuth(); const toast = useToast(); const p = o.pending;
   const [view, setView] = useState<any>(null); const [busy, setBusy] = useState(false); const [ask, setAsk] = useState(false); const [rej, setRej] = useState(false); const [note, setNote] = useState(''); const [progress, setProgress] = useState(false);
@@ -216,7 +366,7 @@ function PendingPanel({ o, onDone }: { o: any; onDone: () => void }) {
   const lbl = (j: string) => [...DOC_TYPES, DOKUMENTASI].find(([k]) => k === j)?.[1] || 'Dokumen';
   const act = async (path: string, body: any, okMsg: string) => {
     if (busy) return; setBusy(true); setAsk(false); setRej(false); if (path === 'verify') setProgress(true);
-    try { await api(`/admin/ormas/${o.id}/${path}`, { method: 'POST', body }); toast(okMsg); onDone(); }
+    try { const r = await api(`/admin/ormas/${o.id}/${path}`, { method: 'POST', body }); toast(okMsg); if (r?.warning) toast(r.warning, false); onDone(); }
     catch (e: any) { toast(e.message, false); setBusy(false); setAsk(false); setRej(false); }
     finally { setProgress(false); setBusy(false); }
   };

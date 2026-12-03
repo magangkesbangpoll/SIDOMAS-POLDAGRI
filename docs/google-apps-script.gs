@@ -142,7 +142,10 @@ function folderFor_(kind, name) {
 function inAllowed_(file) {
   // Utama: file yang diunggah SIDOMAS ditandai deskripsinya "SIDOMAS".
   // Fallback: file lama (sebelum penanda) tetap diterima bila masih di root SIDOMAS atau subfoldernya.
-  try { if (String(file.getDescription() || '') === MARK) return true; } catch (e) {}
+  try {
+    const desc = String(file.getDescription() || '');
+    if (desc === MARK || desc.indexOf(MARK + ':') === 0) return true;
+  } catch (e) {}
   const ids = [PDF_FOLDER_ID, LOGO_FOLDER_ID, backupFolder_().getId()];
   const bk = backupFolder_().getId();
   const parents = file.getParents();
@@ -198,9 +201,21 @@ function doPost(e) {
       } else {
         folder = folderFor_(kind, b.folder); // kompatibilitas: b.folder = nama ormas (diabaikan untuk backup)
       }
+      // clientKey membuat unggahan idempoten: kalau percobaan sebelumnya sudah membuat berkas
+      // tetapi responsnya timeout, percobaan ulang memakai berkas yang sama (tidak menggandakan).
+      const clientKey = String(b.clientKey || '');
+      if (clientKey) {
+        const files = folder.getFiles();
+        while (files.hasNext()) {
+          const f = files.next();
+          if (String(f.getDescription() || '') === MARK + ':' + clientKey) {
+            return out_({ ok: true, id: f.getId(), size: f.getSize(), parent: folder.getId(), reused: true });
+          }
+        }
+      }
       const blob = Utilities.newBlob(Utilities.base64Decode(b.data), String(b.mime || 'application/pdf'), String(b.name || 'berkas'));
       const file = folder.createFile(blob);
-      file.setDescription(MARK); // penanda kepemilikan SIDOMAS, dipakai download/delete agar tidak bergantung struktur folder
+      file.setDescription(clientKey ? MARK + ':' + clientKey : MARK); // penanda kepemilikan SIDOMAS, dipakai download/delete agar tidak bergantung struktur folder
       if (kind === 'backup') pruneBackups_(folder);
       return out_({ ok: true, id: file.getId(), size: file.getSize(), parent: folder.getId() });
     }

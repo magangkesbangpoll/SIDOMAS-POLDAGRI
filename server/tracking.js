@@ -67,7 +67,7 @@ export const statusLabel = (p) => ({
   tindaklanjuti: p.revisi_count ? 'Menunggu Pemeriksaan Ulang' : 'Tindak Lanjuti',
   dikembalikan: 'Dikembalikan',
   disetujui: 'Disetujui',
-  ditolak: 'Ditolak',
+  ditolak: 'Ditolak, Cek Alasannya dari Admin',
   hangus: 'Hangus / Kedaluwarsa',
 }[p.status] || p.status);
 
@@ -297,6 +297,10 @@ export function setupTracking(deps) {
     const data = typeof p.data === 'string' ? JSON.parse(p.data || '{}') : (p.data || {});
     const diubah = new Set();
     let logoKey = p.logo_key, logoNama = p.logo_nama;
+    // local_key adalah nama berkas sementara di data/pending. Saat revisi mengganti
+    // berkas, local_key WAJIB ikut diperbarui; kalau tidak, saat admin menyetujui
+    // server mencari berkas lama yang sudah dihapus ("tidak ditemukan di penyimpanan sementara").
+    let logoLocalKey = p.logo_local_key || (logoKey && !String(logoKey).startsWith('gd:') ? logoKey : null);
 
     for (const [k, v] of Object.entries(perubahan)) {
       if (!boleh.has(k)) continue; // item terverifikasi/pending sengaja diabaikan: tetap terkunci
@@ -309,12 +313,13 @@ export function setupTracking(deps) {
       const itemKey = field === 'logo' ? 'logo' : DOK_LABELS[field] ? `dok:${field}` : null;
       if (!itemKey || !boleh.has(itemKey)) { fs.rm(f.path, { force: true }, () => {}); continue; }
       if (field === 'logo') {
-        hapusPending(logoKey); logoKey = f.filename; logoNama = deps.cleanName(f.originalname);
+        hapusPending(logoLocalKey || logoKey);
+        logoKey = f.filename; logoLocalKey = f.filename; logoNama = deps.cleanName(f.originalname);
       } else {
         const lama = db.prepare('select * from pendaftaran_dokumen where pendaftaran_id=? and jenis=?').get(p.id, field);
-        if (lama) hapusPending(lama.storage_key);
-        if (lama) db.prepare('update pendaftaran_dokumen set nama_file=?,storage_key=?,ukuran=? where id=?').run(deps.cleanName(f.originalname), f.filename, f.size, lama.id);
-        else db.prepare('insert into pendaftaran_dokumen(pendaftaran_id,jenis,nama_file,storage_key,ukuran) values(?,?,?,?,?)').run(p.id, field, deps.cleanName(f.originalname), f.filename, f.size);
+        if (lama) hapusPending(lama.local_key || lama.storage_key);
+        if (lama) db.prepare('update pendaftaran_dokumen set nama_file=?,storage_key=?,local_key=?,ukuran=? where id=?').run(deps.cleanName(f.originalname), f.filename, f.filename, f.size, lama.id);
+        else db.prepare('insert into pendaftaran_dokumen(pendaftaran_id,jenis,nama_file,storage_key,local_key,ukuran) values(?,?,?,?,?,?)').run(p.id, field, deps.cleanName(f.originalname), f.filename, f.filename, f.size);
       }
       diubah.add(itemKey);
     }
@@ -322,8 +327,8 @@ export function setupTracking(deps) {
     db.transaction(() => {
       const upd = db.prepare("update pendaftaran_item set status='pending',catatan=null,updated_at=? where pendaftaran_id=? and item_key=?");
       for (const k of diubah) upd.run(now(), p.id, k);
-      db.prepare("update pendaftaran_ormas set data=?,logo_key=?,logo_nama=?,status='tindaklanjuti',catatan=null,updated_at=? where id=?")
-        .run(JSON.stringify(data), logoKey, logoNama, now(), p.id);
+      db.prepare("update pendaftaran_ormas set data=?,logo_key=?,logo_local_key=?,logo_nama=?,status='tindaklanjuti',catatan=null,updated_at=? where id=?")
+        .run(JSON.stringify(data), logoKey, logoLocalKey, logoNama, now(), p.id);
       catatRiwayat(p.id, 'tindaklanjuti', 'Revisi dikirim ke admin', null, 'ormas');
     })();
     notify({ jenis: 'admin', judul: `Revisi pendaftaran ormas: ${p.nama_ormas}`, pesan: 'Ormas mengirim revisi. CEK SELENGKAPNYA!' });

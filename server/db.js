@@ -44,8 +44,8 @@ create table if not exists reset_tokens_ormas(id integer primary key autoincreme
 -- Perubahan data dari portal ormas yang MENUNGGU verifikasi admin (data katalog tetap memakai tabel ormas sampai diverifikasi)
 create table if not exists perubahan_ormas(ormas_id integer primary key references ormas(id) on delete cascade, data text not null, logo_key text, logo_nama text, remove_logo integer not null default 0, status_sebelumnya text, created_at text not null, updated_at text not null);
 -- Pendaftaran ormas baru dari halaman publik (menunggu tindak lanjut admin; belum masuk tabel ormas/katalog/Google Drive)
-create table if not exists pendaftaran_ormas(id integer primary key autoincrement, nama_ormas text not null, kategori_nama text not null, data text not null, logo_key text, logo_nama text, status text not null default 'tindaklanjuti', catatan text, ormas_id integer, created_at text not null, updated_at text);
-create table if not exists pendaftaran_dokumen(id integer primary key autoincrement, pendaftaran_id integer not null references pendaftaran_ormas(id) on delete cascade, jenis text not null, nama_file text not null, storage_key text not null, ukuran integer);
+create table if not exists pendaftaran_ormas(id integer primary key autoincrement, nama_ormas text not null, kategori_nama text not null, data text not null, logo_key text, logo_local_key text, logo_nama text, status text not null default 'tindaklanjuti', catatan text, ormas_id integer, created_at text not null, updated_at text);
+create table if not exists pendaftaran_dokumen(id integer primary key autoincrement, pendaftaran_id integer not null references pendaftaran_ormas(id) on delete cascade, jenis text not null, nama_file text not null, storage_key text not null, local_key text, ukuran integer);
 -- Notifikasi untuk admin (lonceng). 'kunci' dipakai agar pengingat yang sama tidak dibuat dua kali.
 create table if not exists notifikasi(id integer primary key autoincrement, jenis text not null, judul text not null, pesan text not null, ormas_id integer, kunci text unique, created_at text not null);
 create table if not exists notifikasi_baca(notif_id integer not null references notifikasi(id) on delete cascade, admin_id integer not null references admin(id) on delete cascade, primary key(notif_id, admin_id));
@@ -69,6 +69,84 @@ if (!db.prepare('pragma table_info(dokumen_ormas)').all().some((c) => c.name ===
 // pending=1: PDF kiriman ormas yang menunggu verifikasi (belum tampil di katalog, belum masuk Google Drive)
 if (!db.prepare('pragma table_info(dokumen_ormas)').all().some((c) => c.name === 'pending')) db.exec('alter table dokumen_ormas add column pending integer not null default 0');
 
+// ---- Revisi Legal Standing: status dokumen TERPISAH dari status kepemilikan ----
+// Berlaku khususnya untuk jenis_dokumen='legal'. status_verifikasi:
+//   menunggu | terverifikasi | perlu_perbaikan
+// pending tetap dipakai supaya berkas belum diverifikasi tidak masuk katalog.
+for (const [nama, ddl] of Object.entries({
+  status_verifikasi: 'text',
+  catatan_verifikasi: 'text',
+  verifikasi_oleh: 'integer',
+  verifikasi_at: 'text',
+})) {
+  if (!db.prepare("select 1 from pragma_table_info('dokumen_ormas') where name=?").get(nama))
+    db.exec(`alter table dokumen_ormas add column ${nama} ${ddl}`);
+}
+db.exec(`update dokumen_ormas set status_verifikasi='terverifikasi' where status_verifikasi is null and pending=0`);
+db.exec(`update dokumen_ormas set status_verifikasi='menunggu' where status_verifikasi is null and pending=1`);
+// Dokumen live lama yang belum punya status_verifikasi dianggap sudah disetujui,
+// termasuk dokumen pendaftaran yang di-ACC admin sebelum kolom status diverifikasi penuh.
+db.exec(`update dokumen_ormas set status_verifikasi='terverifikasi', verifikasi_at=coalesce(verifikasi_at,uploaded_at,datetime('now')) where pending=0 and (status_verifikasi is null or status_verifikasi='')`);
+db.exec('create index if not exists idx_dok_legal on dokumen_ormas(ormas_id, jenis_dokumen, status_verifikasi)');
+
+// ---- Verifikasi per dokumen/kolom (semua jenis) ----
+// perlu_verifikasi_ulang=1 menandai berkas/usulan hasil unggahan ulang ormas setelah admin meminta perbaikan.
+if (!db.prepare("select 1 from pragma_table_info('dokumen_ormas') where name='perlu_verifikasi_ulang'").get())
+  db.exec('alter table dokumen_ormas add column perlu_verifikasi_ulang integer not null default 0');
+
+// Riwayat tindakan per dokumen/kolom. dokumen_id sengaja tanpa foreign key supaya riwayat tetap ada
+// saat berkas diganti/dihapus; identitas dokumen tetap tercatat lewat jenis/nama/nama_file.
+db.exec(`
+create table if not exists riwayat_verifikasi_dokumen(
+  id integer primary key autoincrement,
+  ormas_id integer not null references ormas(id) on delete cascade,
+  dokumen_id integer,
+  jenis_dokumen text not null,
+  nama_dokumen text not null,
+  nama_file text,
+  aksi text not null,
+  status text,
+  catatan text,
+  oleh text,
+  created_at text not null
+);
+create index if not exists idx_riwayat_dok on riwayat_verifikasi_dokumen(ormas_id, jenis_dokumen, id desc);
+`);
+if (!db.prepare("select 1 from pragma_table_info('riwayat_verifikasi_dokumen') where name='tipe'").get())
+  db.exec("alter table riwayat_verifikasi_dokumen add column tipe text not null default 'dokumen'");
+
+// Setiap kolom/logo yang diubah ormas menjadi item tersendiri yang bisa disetujui atau ditolak.
+// Tidak ada unique(ormas_id,item_key): usulan baru dibuat sebagai baris baru sehingga keputusan
+// lama yang sudah disetujui tidak pernah ditimpa oleh usulan berikutnya.
+const DDL_PERUBAHAN_ITEM = `create table %s(
+  id integer primary key autoincrement,
+  ormas_id integer not null references ormas(id) on delete cascade,
+  item_key text not null,
+  tipe text not null default 'kolom',
+  label text not null,
+  nilai text,
+  status text not null default 'menunggu',
+  catatan text,
+  perlu_verifikasi_ulang integer not null default 0,
+  verifikasi_oleh integer,
+  verifikasi_at text,
+  created_at text not null,
+  updated_at text not null
+)`;
+db.exec(DDL_PERUBAHAN_ITEM.replace('%s', 'if not exists perubahan_item'));
+db.exec('create index if not exists idx_perubahan_item on perubahan_item(ormas_id, status, id)');
+const ddlLama = db.prepare("select sql from sqlite_master where type='table' and name='perubahan_item'").get()?.sql || '';
+if (/unique\s*\(\s*ormas_id\s*,\s*item_key\s*\)/i.test(ddlLama)) {
+  db.transaction(() => {
+    db.exec(DDL_PERUBAHAN_ITEM.replace('%s', 'perubahan_item_baru'));
+    db.exec(`insert into perubahan_item_baru(id,ormas_id,item_key,tipe,label,nilai,status,catatan,perlu_verifikasi_ulang,verifikasi_oleh,verifikasi_at,created_at,updated_at)
+      select id,ormas_id,item_key,tipe,label,nilai,status,catatan,perlu_verifikasi_ulang,verifikasi_oleh,verifikasi_at,created_at,updated_at from perubahan_item`);
+    db.exec('drop table perubahan_item');
+    db.exec('alter table perubahan_item_baru rename to perubahan_item');
+  })();
+  db.exec('create index if not exists idx_perubahan_item on perubahan_item(ormas_id, status, id)');
+}
+
 // ---- Revisi Batch 4 (Legal Standing) dan Batch 5 (kontak) ----
 // legal_status: 'ya' (memiliki Legal Standing), 'tidak' (belum memiliki), '' (belum ditentukan).
 // telepon_ormas: nomor kontak resmi organisasi, terpisah dari nomor pribadi ketua (kolom nomor_whatsapp_ketua tetap dipakai untuk ketua).
@@ -85,6 +163,9 @@ create index if not exists idx_notif_ormas on notifikasi_ormas(ormas_id, dibaca)
 -- Pengumuman SIDOMAS dari admin untuk semua ormas
 create table if not exists pengumuman(id integer primary key autoincrement, kategori text not null default 'Information', judul text not null, pesan text not null, aktif integer not null default 1, created_by integer references admin(id) on delete set null, created_at text not null);
 `);
+// Batch 15: pengumuman/instruksi bisa ditujukan ke satu ormas dan ikut menjadi catatan admin.
+if (!db.prepare("select 1 from pragma_table_info('pengumuman') where name='ormas_id'").get())
+  db.exec('alter table pengumuman add column ormas_id integer references ormas(id) on delete cascade');
 
 // ---- Revisi Batch 7 (laporan kegiatan tahunan) ----
 // Satu laporan per ormas per tahun. Laporan yang sudah dikirim tetap tersimpan sebagai arsip.
@@ -110,6 +191,39 @@ create table if not exists laporan_tahunan(
   unique(ormas_id, tahun)
 );
 create index if not exists idx_laporan_tahun on laporan_tahunan(tahun, status);
+`);
+
+// ---- Batch 11: penanda laporan baru / diperbarui yang belum ditinjau admin ----
+// Nilai bawaan 'dilihat' agar laporan lama tidak langsung menambah badge setelah upgrade.
+for (const [nama, ddl] of Object.entries({
+  status_tinjauan: "text not null default 'dilihat'", // baru | diperbarui | dilihat | selesai
+  label_tinjauan: 'text',                              // BARU | DIPERBARUI
+  ditinjau_at: 'text',
+  ditinjau_oleh: 'integer',
+})) {
+  if (!db.prepare("select 1 from pragma_table_info('laporan_tahunan') where name=?").get(nama)) db.exec(`alter table laporan_tahunan add column ${nama} ${ddl}`);
+}
+db.exec('create index if not exists idx_laporan_tinjauan on laporan_tahunan(status_tinjauan)');
+
+// ---- Batch 15: catatan admin sungguhan (bukan teks bawaan sistem) ----
+// Riwayat tidak pernah ditimpa: catatan baru membuat baris baru. `kunci` mencegah duplikasi
+// bila admin menyimpan ulang isi yang sama persis.
+db.exec(`
+create table if not exists catatan_admin(
+  id integer primary key autoincrement,
+  ormas_id integer references ormas(id) on delete cascade,
+  pendaftaran_id integer references pendaftaran_ormas(id) on delete set null,
+  sumber text not null,
+  kategori text not null,
+  judul text not null,
+  isi text not null,
+  link text,
+  status text not null default 'buka',
+  dibuat_oleh text not null default 'admin',
+  kunci text unique,
+  created_at text not null
+);
+create index if not exists idx_catatan_ormas on catatan_admin(ormas_id, id desc);
 `);
 
 // "Validasi" sekarang berupa pilihan: Terdata / Terdaftar / Teregister. Isian teks lama yang tidak cocok dikosongkan.
@@ -199,6 +313,10 @@ for (const [nama, ddl] of Object.entries(KOLOM_TRACKING)) {
     db.exec(`alter table pendaftaran_ormas add column ${ddl}`);
   }
 }
+// Simpan nama berkas lokal walaupun storage_key sudah berubah menjadi gd:<id>.
+// Dengan begitu unggahan yang sudah berhasil tidak diulang saat admin menekan Setujui lagi.
+if (!db.prepare("select 1 from pragma_table_info('pendaftaran_ormas') where name='logo_local_key'").get()) db.exec('alter table pendaftaran_ormas add column logo_local_key text');
+if (!db.prepare("select 1 from pragma_table_info('pendaftaran_dokumen') where name='local_key'").get()) db.exec('alter table pendaftaran_dokumen add column local_key text');
 db.exec(`
   create unique index if not exists idx_pend_tracking on pendaftaran_ormas(tracking_id);
   create table if not exists pendaftaran_riwayat(
@@ -250,5 +368,52 @@ if (getSetting('batch10_tracking_revisi') !== 'done') {
 if (!db.prepare("select 1 from pragma_table_info('laporan_tahunan') where name='dokumentasi_pending'").get()) {
   db.exec('alter table laporan_tahunan add column dokumentasi_pending integer not null default 0');
 }
+
+// ---- Perbaikan sekali: item kolom yang sudah disetujui tapi belum terpasang ----
+// Bug lama: normalisasi Legal Standing dipanggil dengan objek satu kolom, sehingga nilai yang
+// sudah disetujui admin dikembalikan ke nilai lama. Perbaikan ini hanya mengisi field resmi yang
+// masih kosong dari item berstatus terverifikasi, lalu membersihkan usulan yang sudah selesai.
+const FIELD_PERUBAHAN = ['nama_ketua', 'sekretaris', 'bendahara', 'nomor_whatsapp_ketua', 'telepon_ormas', 'email_ormas', 'alamat', 'bentuk', 'bidang_kegiatan', 'kemantren', 'legal_status', 'legal_jenis', 'nomor_sk', 'legal_tahun', 'legal_berlaku_sd', 'skto_nomor', 'skto_tahun', 'skto_berlaku_sd', 'anggota_perempuan', 'anggota_lansia', 'anggota_disabilitas', 'anggota_total', 'link_dokumentasi', 'link_instagram', 'link_youtube', 'link_tiktok', 'cp_bagian'];
+const FIELD_INT = ['anggota_perempuan', 'anggota_lansia', 'anggota_disabilitas', 'anggota_total'];
+const FIELD_LEGAL = ['legal_jenis', 'nomor_sk', 'legal_tahun', 'legal_berlaku_sd'];
+
+export function perbaikiItemTerverifikasi() {
+  const usulan = db.prepare('select * from perubahan_ormas').all();
+  let diperbaiki = 0;
+  db.transaction(() => {
+    for (const p of usulan) {
+      const o = db.prepare('select * from ormas where id=?').get(p.ormas_id);
+      if (!o) continue;
+      // Jangan menyentuh ormas yang masih punya keputusan/berkas yang benar-benar menunggu.
+      const masihMenunggu = db.prepare("select 1 from perubahan_item where ormas_id=? and status in ('menunggu','perlu_perbaikan') limit 1").get(o.id)
+        || db.prepare('select 1 from dokumen_ormas where ormas_id=? and pending=1 limit 1').get(o.id)
+        || p.logo_key || p.remove_logo;
+      if (masihMenunggu) continue;
+      const items = db.prepare("select * from perubahan_item where ormas_id=? and status='terverifikasi' and tipe='kolom' order by id").all(o.id);
+      const updates = {};
+      for (const it of items) {
+        const k = it.item_key;
+        if (!FIELD_PERUBAHAN.includes(k) || Object.prototype.hasOwnProperty.call(updates, k)) continue;
+        const val = String(it.nilai ?? '');
+        if (!val) continue;
+        if (o[k] != null && String(o[k]) !== '') continue; // tidak pernah menimpa data resmi yang sudah ada
+        if (FIELD_LEGAL.includes(k) && o.legal_status !== 'ya') continue; // field legal disembunyikan bila "Belum Memiliki"
+        updates[k] = FIELD_INT.includes(k) ? (val === '' ? null : Number(val)) : val;
+      }
+      if (Object.keys(updates).length) {
+        const sql = `update ormas set ${Object.keys(updates).map((k) => `${k}=?`).join(',')},updated_at=? where id=?`;
+        db.prepare(sql).run(...Object.values(updates), now(), o.id);
+        diperbaiki++;
+        console.log(`[Migrasi] Memulihkan ${Object.keys(updates).join(', ')} untuk ${o.kode_ormas} dari item yang sudah disetujui admin.`);
+      }
+      db.prepare('delete from perubahan_ormas where ormas_id=?').run(o.id);
+      db.prepare('delete from perubahan_item where ormas_id=?').run(o.id);
+    }
+  })();
+  return diperbaiki;
+}
+
+if (getSetting('perbaikan_item_terverifikasi_v2') !== 'done') perbaikiItemTerverifikasi();
+setSetting('perbaikan_item_terverifikasi_v2', 'done');
 
 // (Pembersihan otomatis data "(DEMO SIMULASI)" sudah dihapus: tidak ada data yang dihapus saat server start.)
