@@ -82,7 +82,7 @@ export const SUMBER_CATATAN = {
   pendaftaran: { kategori: 'Pendaftaran', judul: 'Catatan pemeriksaan pendaftaran', link: '/portal/data' },
   identitas: { kategori: 'Verifikasi', judul: 'Catatan verifikasi identitas', link: '/portal/data#sec-identitas' },
   company_profile: { kategori: 'Company Profile', judul: 'Catatan tinjauan Company Profile', link: '/portal/data#sec-company-profile' },
-  legal: { kategori: 'Legal Standing', judul: 'Catatan tinjauan Legal Standing', link: '/portal/data#sec-legal' },
+  legal: { kategori: 'Salinan Badan Hukum / Legal Standing', judul: 'Catatan tinjauan Salinan Badan Hukum / Legal Standing', link: '/portal/data#sec-legal' },
   dokumen: { kategori: 'Dokumen', judul: 'Catatan tinjauan dokumen', link: '/portal/data#sec-dokumen' },
   laporan: { kategori: 'Laporan', judul: 'Catatan tinjauan laporan tahunan', link: '/portal/laporan' },
   revisi: { kategori: 'Revisi', judul: 'Permintaan revisi dari admin', link: '/portal/data' },

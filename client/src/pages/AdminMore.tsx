@@ -4,6 +4,7 @@ import { api } from '../api';
 import { Badge, Confirm, DOC_STATUS, Empty, ErrorBox, Modal, Pager, Skeleton, fmtDate, qs, useDebounced, useFetch, useToast } from '../ui';
 import { useAuth } from './Admin';
 import { CategoryManager } from './CategoryManager';
+import { refreshLive } from '../live';
 import { ConfirmPasswordStatus, PasswordChecklist, usePasswordForm } from '../password';
 
 export function AdminsPage() {
@@ -61,7 +62,7 @@ export function ExportPage() {
           <select className="inp" aria-label="Kategori" value={kat} onChange={(e) => setKat(e.target.value)}><option value="">Semua kategori</option>{meta?.categories.map((c: any) => <option key={c.id} value={c.id}>{c.nama_kategori}</option>)}</select>
           <select className="inp" aria-label="Status dokumen" value={sd} onChange={(e) => setSd(e.target.value)}><option value="">Semua status dokumen</option>{DOC_STATUS.map((s) => <option key={s}>{s}</option>)}</select>
           <select className="inp" aria-label="Status operasional" value={so} onChange={(e) => setSo(e.target.value)}><option value="">Semua status operasional</option><option>Aktif</option><option>Tidak Aktif</option></select>
-          <select className="inp" aria-label="Status Legal Standing" value={lg} onChange={(e) => setLg(e.target.value)}><option value="">Semua Legal Standing</option><option value="ya">Sudah memiliki</option><option value="tidak">Tidak memiliki</option><option value="belum">Belum dijawab</option></select>
+          <select className="inp" aria-label="Status Salinan Badan Hukum / Legal Standing" value={lg} onChange={(e) => setLg(e.target.value)}><option value="">Semua Salinan Badan Hukum / Legal Standing</option><option value="ya">Sudah memiliki</option><option value="tidak">Tidak memiliki</option><option value="belum">Belum dijawab</option></select>
         </div>
         <a className="btn-p" href={`/api/admin/export/ormas?${qs({ q, kategori_id: kat, status_dokumen: sd, status_operasional: so, legal_status: lg })}`}><Download size={16} /> Unduh Excel</a>
       </div>
@@ -86,11 +87,17 @@ export function LogsPage() {
 
 export function SettingsPage() {
   const toast = useToast(); const { data, loading, error, reload } = useFetch<any>('/admin/settings'); const [s, setS] = useState<any>(null); const [busy, setBusy] = useState(false);
-  useEffect(() => { if (data) setS({ ...data.settings, catalog_public: data.settings.catalog_public === 'true' }); }, [data]);
+  useEffect(() => { if (data) setS({ ...data.settings, catalog_public: data.settings.catalog_public === 'true', maintenance_mode: data.settings.maintenance_mode === 'true' }); }, [data]);
   if (error) return <ErrorBox text={error} retry={reload} />;
   if (loading || !s) return <Skeleton />;
   const set = (k: string, v: any) => setS((p: any) => ({ ...p, [k]: v }));
-  const save = async (e: React.FormEvent) => { e.preventDefault(); if (busy) return; setBusy(true); try { await api('/admin/settings', { method: 'PUT', body: s }); toast('Pengaturan disimpan'); reload(); } catch (x: any) { toast(x.message, false); } finally { setBusy(false); } };
+  const save = async (e: React.FormEvent) => {
+    e.preventDefault(); if (busy) return;
+    // Pengamanan: minta konfirmasi saat baru mengaktifkan mode perawatan.
+    const sudahAktif = data?.settings?.maintenance_mode === 'true';
+    if (s.maintenance_mode && !sudahAktif && !window.confirm('Aktifkan mode perawatan?\n\nPengunjung publik, ormas, dan admin selain Super Admin akan melihat halaman maintenance sampai mode ini dimatikan. Super Admin tetap bisa masuk lewat /admin/login.')) return;
+    setBusy(true); try { await api('/admin/settings', { method: 'PUT', body: s }); toast('Pengaturan disimpan'); refreshLive(); reload(); } catch (x: any) { toast(x.message, false); } finally { setBusy(false); }
+  };
   const F = (k: string, label: string, type = 'text') => <div><label className="lbl" htmlFor={k}>{label}</label><input id={k} type={type} className="inp" value={s[k]} onChange={(e) => set(k, e.target.value)} /></div>;
   return (
     <div className="stagger space-y-5">
@@ -99,6 +106,13 @@ export function SettingsPage() {
         {F('app_name', 'Nama aplikasi')}{F('recovery_from', 'Email pengirim pemulihan password', 'email')}{F('max_pdf_mb', 'Batas ukuran PDF (MB)', 'number')}{F('max_pdf_count', 'Maksimal dokumen per ormas', 'number')}{F('session_minutes', 'Masa sesi admin (menit)', 'number')}{F('login_max_attempts', 'Batas percobaan login per 15 menit', 'number')}
         <div><span className="lbl">Zona waktu aplikasi</span><div className="readonly">{data.timezone} (tetap)</div></div>
         <label className="flex items-center gap-2 self-end text-sm font-semibold"><input type="checkbox" checked={s.catalog_public} onChange={(e) => set('catalog_public', e.target.checked)} />Tampilkan katalog ormas ke publik</label>
+        <div className="md:col-span-2 rounded-xl border border-warn/40 bg-warn/5 p-3">
+          <label className="flex items-center gap-2 text-sm font-semibold"><input type="checkbox" checked={!!s.maintenance_mode} onChange={(e) => set('maintenance_mode', e.target.checked)} />Aktifkan mode perawatan</label>
+          <p className="mt-1 text-xs text-muted">Saat aktif, pengunjung publik, ormas, dan admin selain Super Admin melihat halaman perawatan. Panel admin tetap bisa diakses lewat <b>/admin/login</b> agar mode ini bisa dimatikan. Halaman dan isian yang sedang dikerjakan tidak dihapus; setelah mode dimatikan, tampilan kembali normal otomatis.</p>
+          <label className="lbl mt-3" htmlFor="maintenance_message">Catatan untuk halaman maintenance (opsional)</label>
+          <textarea id="maintenance_message" rows={2} maxLength={500} className="inp" placeholder="Contoh: Pemeliharaan sistem sampai pukul 22.00 WIB." value={s.maintenance_message || ''} onChange={(e) => set('maintenance_message', e.target.value)} />
+          <p className="mt-1 text-xs text-muted">Catatan ini tampil di halaman maintenance sebagai "Catatan dari Super Admin".</p>
+        </div>
         <div className="md:col-span-2 text-right"><button className="btn-p" disabled={busy}>Simpan pengaturan</button></div>
       </form>
       <CategoryManager initial={data.categories} onSaved={reload} />

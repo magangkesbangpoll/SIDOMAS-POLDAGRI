@@ -50,7 +50,7 @@ export function dokKedaluwarsa(window = SEGERA) {
   const rows = db.prepare('select o.id,o.kode_ormas,o.nama_ormas,o.status_operasional,o.skto_nomor,o.skto_berlaku_sd,o.nomor_sk,o.legal_jenis,o.legal_berlaku_sd,k.nama_kategori from ormas o join kategori k on k.id=o.kategori_id order by o.id').all();
   const items = [], tidak_terbaca = [];
   for (const o of rows) {
-    for (const [jenis, nomor, nilai] of [['SKTO', o.skto_nomor, o.skto_berlaku_sd], ['Legal Standing', [o.legal_jenis, o.nomor_sk].filter(Boolean).join(' '), o.legal_berlaku_sd]]) {
+    for (const [jenis, nomor, nilai] of [['SKTO', o.skto_nomor, o.skto_berlaku_sd], ['Salinan Badan Hukum / Legal Standing', [o.legal_jenis, o.nomor_sk].filter(Boolean).join(' '), o.legal_berlaku_sd]]) {
       const e = satu(nilai);
       if (e.tgl && e.hari <= window) items.push({ id: o.id, kode_ormas: o.kode_ormas, nama_ormas: o.nama_ormas, nama_kategori: o.nama_kategori, status_operasional: o.status_operasional, jenis, nomor, berlaku_sd: e.tgl, hari: e.hari, status: e.status });
       else if (e.status === 'tidak_terbaca') tidak_terbaca.push({ id: o.id, kode_ormas: o.kode_ormas, nama_ormas: o.nama_ormas, jenis, nilai });

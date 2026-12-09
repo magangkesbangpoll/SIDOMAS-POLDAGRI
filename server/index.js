@@ -18,10 +18,10 @@ import { db, DATA_DIR, SECRET, PERMS, getSetting as S, setSetting } from './db.j
 import { driveOn, driveUpload, driveDownload, driveDelete, driveOrganize, driveEnsureFolder, driveDeleteFolder } from './drive.js';
 import { backupDb } from './backup.js';
 import { setupFitur, notify, withExpiry, expiryInfo, dokKedaluwarsa, cekKedaluwarsa } from './fitur.js';
-import { setupBatch, normalizeLegal, maskPhone, legalStats, laporanStats, notifOrmas, cekPengingatOrmas, LEGAL_STATUS, LEGAL_DOC, statusLegal, verifikasiDokumenOf, verifikasiOrmasOf, DOK_VERIF_LABEL } from './batch.js';
+import { setupBatch, normalizeLegal, legalStats, laporanStats, notifOrmas, cekPengingatOrmas, LEGAL_STATUS, LEGAL_DOC, statusLegal, verifikasiDokumenOf, verifikasiOrmasOf, DOK_VERIF_LABEL } from './batch.js';
 import { createHardening, passwordError, PW_MSG, PW_POLICY } from './hardening.js';
 import { setupTracking, cekTracking, terbitkanAkses, siapkanItemPendaftaran, catatRiwayat, statusLabel } from './tracking.js';
-import { catatCatatanAdmin, catatRiwayatDokumen, riwayatDokumenOf, backfillCatatan, setupCatatan, SUMBER_CATATAN } from './catatan.js';
+import { catatCatatanAdmin, catatRiwayatDokumen, catatanOf, riwayatDokumenOf, backfillCatatan, setupCatatan, SUMBER_CATATAN } from './catatan.js';
 
 try { dns.setDefaultResultOrder?.('ipv4first'); } catch {} // jaringan dengan IPv6 bermasalah tidak membuat koneksi ke Gmail/Drive macet
 
@@ -41,13 +41,15 @@ const hd = createHardening({ db, jwt, secret: SECRET });
 const PORT = +process.env.PORT || 3001;
 const now = () => new Date().toISOString();
 const today = () => new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Jakarta' }).format(new Date());
-// Lima dokumen wajib + laporan kegiatan tahunan (opsional; kunci internal tetap 'dokumentasi')
-// Legal Standing punya slot tersendiri: wajib setelah status kepemilikan = ya, tetapi tidak
-// termasuk lima berkas yang dipakai saat menyetujui pendaftaran (alur Batch 4-10 tetap sama).
-const DOC_TYPES = { sk_pengurusan: 'SK Pengurusan', surat_domisili: 'Surat Keterangan Domisili', program_kerja: 'Program Kerja', badan_hukum: 'Salinan Badan Hukum', skto: 'SKTO', legal: 'Legal Standing', dokumentasi: 'Laporan Kegiatan Tahunan', adart: 'AD/ART', company_profile: 'Company Profile' };
-// Dokumen opsional: laporan tahunan, AD/ART, dan Company Profile (PDF/PPT/PPTX)
-const OPT_DOCS = ['dokumentasi', 'adart', 'company_profile'];
-const REQ_DOCS = Object.keys(DOC_TYPES).filter((k) => !OPT_DOCS.includes(k) && k !== LEGAL_DOC);
+// Dokumen inti yang wajib untuk setiap ormas. Salinan Badan Hukum kini pindah ke blok
+// Legal Standing: hanya berlaku bila status kepemilikan "ya" (diunggah sebagai PDF legal).
+// SKTO tetap slot tersendiri, laporan tahunan/AD-ART/Company Profile tetap opsional.
+const DOK_WAJIB = ['sk_pengurusan', 'surat_domisili', 'program_kerja'];
+const DOC_TYPES = { sk_pengurusan: 'SK Pengurusan', surat_domisili: 'Surat Keterangan Domisili', program_kerja: 'Program Kerja', badan_hukum: 'Salinan Badan Hukum', skto: 'SKTO', legal: 'Salinan Badan Hukum / Legal Standing', dokumentasi: 'Laporan Kegiatan Tahunan', adart: 'AD/ART', company_profile: 'Company Profile' };
+// Dokumen opsional: laporan tahunan, AD/ART, Company Profile, dan Salinan Badan Hukum
+// (badan_hukum dipertahankan agar data lama tetap terbaca, tetapi formulir baru memakai legal).
+const OPT_DOCS = ['dokumentasi', 'adart', 'company_profile', 'badan_hukum'];
+const REQ_DOCS = [...DOK_WAJIB, 'skto'];
 const PPT_MIME = ['application/vnd.ms-powerpoint', 'application/vnd.openxmlformats-officedocument.presentationml.presentation'];
 const docMime = (jenis, nama) => (jenis !== 'company_profile' ? 'application/pdf' : /\.pptx$/i.test(nama) ? PPT_MIME[1] : /\.ppt$/i.test(nama) ? PPT_MIME[0] : 'application/pdf');
 // Batch 9: tidak ada lagi PDF "terkunci"; semua dokumen ormas yang dipublikasikan terbuka di katalog.
@@ -439,11 +441,29 @@ const broadcastSoon = () => {
   broadcastTimer = setTimeout(() => { broadcastTimer = null; liveBroadcast(); }, 400);
 };
 app.use('/api', (req, res, next) => {
+  // Status maintenance dan sesi harus selalu segar. Tanpa ini, browser/proxy bisa
+  // menyajikan jawaban lama sehingga situs tampak masih dalam mode pemeliharaan.
+  res.set('Cache-Control', 'no-store');
   // Semua perubahan data (termasuk pendaftaran dari halaman publik) memicu pembaruan angka realtime.
   // Autentikasi tidak disiarkan; reset password portal tetap disiarkan lewat endpoint /admin/ormas/:id/portal-reset.
   const authPath = /^\/(auth|portal\/(login|logout|change-password|forgot|reset))/.test(req.path);
   if (!['GET', 'HEAD', 'OPTIONS'].includes(req.method) && !authPath) res.on('finish', () => { if (res.statusCode < 400) broadcastSoon(); });
   next();
+});
+// --- Mode pemeliharaan ---
+const MAINTENANCE_FILE = path.join(__dirname, '../maintenance_web.html');
+const MAINTENANCE_MSG = 'Website sedang dalam mode pemeliharaan. Halaman akan kembali normal setelah pemeliharaan selesai.';
+const maintenanceOn = () => S('maintenance_mode') === 'true';
+const maintenanceMsg = () => String(S('maintenance_message') || '').trim() || MAINTENANCE_MSG;
+const adminBypassesMaint = (a) => !!a && (a.nama_role === 'Super Admin' || (Array.isArray(a.perms) && a.perms.includes('manage_settings')));
+app.use((req, res, next) => {
+  if (!/^\/api\//.test(req.path)) return next();
+  const exempt = /^\/api\/(public|auth|portal|live|logo|admin)(\/|$)/.test(req.path);
+  const a = getAdmin(req);
+  const bypass = maintenanceOn() && adminBypassesMaint(a);
+  if (exempt) { res.set('Cache-Control', 'no-store'); return next(); }
+  if (maintenanceOn() && !bypass) return res.status(503).json({ error: maintenanceMsg(), code: 'MAINTENANCE' });
+  return next();
 });
 
 const limiter = (extra = {}) => rateLimit({ windowMs: 15 * 60 * 1000, limit: () => +S('login_max_attempts') || 10, standardHeaders: true, legacyHeaders: false, message: { error: 'Terlalu banyak percobaan. Silakan coba lagi beberapa menit lagi.' }, ...extra });
@@ -453,11 +473,25 @@ const loginLimiter = limiter(), forgotLimiter = limiter({ limit: 5 });
 // Browser memakai kebijakan yang SAMA dengan server untuk checklist password realtime.
 app.get('/api/public/password-policy', (req, res) => res.json({ ...PW_POLICY, message: PW_MSG }));
 app.get('/api/public/meta', (req, res) => {
+  // Ringkasan untuk beranda publik. Hanya menghitung data yang memang sudah tampil di katalog.
+  const total_public = db.prepare(`select count(*) c from ormas where status_publikasi='Publik'`).get().c;
+  const total_aktif = db.prepare(`select count(*) c from ormas where status_publikasi='Publik' and status_operasional='Aktif'`).get().c;
+  const total_kegiatan = db.prepare(`select count(*) c from laporan_tahunan l join ormas o on o.id=l.ormas_id where o.status_publikasi='Publik' and l.status in ('dikirim','selesai')`).get().c;
+  const pengumuman = db.prepare(`select id,kategori,judul,pesan,created_at from pengumuman where aktif=1 and ormas_id is null order by id desc limit 5`).all();
   res.json({
     app_name: S('app_name'), catalog_public: S('catalog_public') === 'true', max_pdf_mb: +S('max_pdf_mb'), max_pdf_count: +S('max_pdf_count'),
-    total_public: db.prepare(`select count(*) c from ormas where status_publikasi='Publik'`).get().c,
+    maintenance: { active: S('maintenance_mode') === 'true', message: S('maintenance_message') || '' },
+    maintenance_bypass: maintenanceOn() && adminBypassesMaint(getAdmin(req)),
+    total_public, total_aktif, total_kegiatan, pengumuman,
     categories: db.prepare('select id,nama_kategori,status_aktif from kategori order by urutan,id').all(),
   });
+});
+// Status mode perawatan dipakai gerbang tampilan di sisi klien. Server tetap melayani
+// permintaan baca agar halaman dan isian yang sedang dikerjakan tidak hilang saat mode
+// perawatan dimatikan; panel admin selalu dikecualikan di klien.
+app.get('/api/public/maintenance', (req, res) => {
+  res.set('Cache-Control', 'no-store');
+  res.json({ active: S('maintenance_mode') === 'true', message: S('maintenance_message') || '', app_name: S('app_name') || 'SIDOMAS', pengumuman: db.prepare(`select id,kategori,judul,pesan,created_at from pengumuman where aktif=1 and ormas_id is null order by id desc limit 5`).all() });
 });
 
 const SORTS = { kode: 'o.id', nama: 'o.nama_ormas', ketua: 'o.nama_ketua', sk: 'o.nomor_sk', status: 'o.status_dokumen', kategori: 'k.nama_kategori', updated: 'o.updated_at' };
@@ -468,8 +502,25 @@ function listOrmas(q, { pub = false, paginate = true } = {}) {
   if (q.kategori_id) { w.push('o.kategori_id=?'); p.push(+q.kategori_id); }
   if (q.status_dokumen) { w.push('o.status_dokumen=?'); p.push(String(q.status_dokumen)); }
   if (!pub && q.status_operasional) { w.push('o.status_operasional=?'); p.push(String(q.status_operasional)); }
-  // Filter status Legal Standing (admin): ya | tidak | belum (belum ditentukan)
-  if (!pub && ['ya', 'tidak', 'belum'].includes(q.legal_status)) { w.push(`coalesce(o.legal_status,'')=?`); p.push(q.legal_status === 'belum' ? '' : q.legal_status); }
+  // Filter status Legal Standing (admin): ya | tidak | belum (belum ditentukan) | belum_milik (tidak + belum dijawab)
+  if (!pub && q.legal_status === 'belum_milik') {
+    w.push(`coalesce(o.legal_status,'') in ('','tidak')`);
+  } else if (!pub && ['ya', 'tidak', 'belum'].includes(q.legal_status)) {
+    w.push(`coalesce(o.legal_status,'')=?`); p.push(q.legal_status === 'belum' ? '' : q.legal_status);
+  }
+  // Filter tahap verifikasi PDF Legal Standing (admin). Disamakan dengan hitungan kartu dashboard.
+  if (!pub && q.legal_verif) {
+    // 'badan_hukum' adalah nama lama dokumen legal; ikut dihitung agar tidak tampil "Belum diunggah".
+    const vStatus = `(select status_verifikasi from dokumen_ormas d where d.ormas_id=o.id and d.jenis_dokumen in ('legal','badan_hukum') order by case when d.jenis_dokumen='legal' then 0 else 1 end, d.id desc limit 1)`;
+    const vPending = `(select pending from dokumen_ormas d where d.ormas_id=o.id and d.jenis_dokumen in ('legal','badan_hukum') order by case when d.jenis_dokumen='legal' then 0 else 1 end, d.id desc limit 1)`;
+    const vJumlah = `(select count(*) from dokumen_ormas d where d.ormas_id=o.id and d.jenis_dokumen in ('legal','badan_hukum'))`;
+    const ya = `coalesce(o.legal_status,'')='ya'`;
+    if (q.legal_verif === 'menunggu') w.push(`${ya} and (${vStatus}='menunggu' or (${vStatus} is null and ${vPending}=1))`);
+    else if (q.legal_verif === 'belum_upload') w.push(`${ya} and ${vJumlah}=0`);
+    else if (q.legal_verif === 'perlu_perbaikan') w.push(`${ya} and ${vStatus}='perlu_perbaikan'`);
+    else if (q.legal_verif === 'perlu') w.push(`${ya} and (${vJumlah}=0 or ${vStatus}='perlu_perbaikan')`);
+    else if (q.legal_verif === 'terverifikasi') w.push(`${ya} and ${vStatus}='terverifikasi' and ${vPending}=0`);
+  }
   const where = w.length ? 'where ' + w.join(' and ') : '';
   const order = `order by ${SORTS[q.sort] || 'o.id'} ${q.dir === 'desc' ? 'desc' : 'asc'}, o.id asc`;
   const from = 'from ormas o join kategori k on k.id=o.kategori_id';
@@ -478,8 +529,8 @@ function listOrmas(q, { pub = false, paginate = true } = {}) {
   const cols = pub
     ? 'o.id,o.kode_ormas,o.nama_ormas,o.nama_ketua,o.sekretaris,o.bendahara,o.anggota_total,o.status_dokumen,o.updated_at,(o.logo_key is not null) as has_logo,k.nama_kategori,o.kategori_id'
     : `o.*,(o.logo_key is not null) as has_logo,k.nama_kategori,
-       (select count(distinct d.jenis_dokumen) from dokumen_ormas d where d.ormas_id=o.id and d.jenis_dokumen is not null and d.jenis_dokumen not in ('dokumentasi','adart','company_profile','legal') and d.pending=0) as jumlah_dok,
-       (select status_verifikasi from dokumen_ormas d where d.ormas_id=o.id and d.jenis_dokumen='legal' order by case when d.pending=0 then 0 else 1 end, d.id desc limit 1) as legal_verifikasi,
+       (select count(distinct d.jenis_dokumen) from dokumen_ormas d where d.ormas_id=o.id and d.jenis_dokumen in ('sk_pengurusan','surat_domisili','program_kerja','skto') and d.pending=0) as jumlah_dok,
+       (select status_verifikasi from dokumen_ormas d where d.ormas_id=o.id and d.jenis_dokumen in ('legal','badan_hukum') order by case when d.jenis_dokumen='legal' then 0 else 1 end, case when d.pending=0 then 0 else 1 end, d.id desc limit 1) as legal_verifikasi,
        (select count(*) from perubahan_ormas pp where pp.ormas_id=o.id) as ada_usulan`;
   const items = db.prepare(`select ${cols} ${from} ${where} ${order} ${paginate ? 'limit ? offset ?' : ''}`).all(...p, ...(paginate ? [size, (page - 1) * size] : []));
   // Label admin hanya muncul bila masih ada item/PDF/logo yang benar-benar menunggu keputusan.
@@ -498,9 +549,10 @@ app.get('/api/public/ormas', (req, res) => {
 });
 
 app.get('/api/public/ormas/:kode', (req, res) => {
-  const o = db.prepare(`select o.id,o.kode_ormas,o.nama_ormas,o.nama_ketua,o.sekretaris,o.bendahara,o.nomor_whatsapp_ketua,o.telepon_ormas,o.email_ormas,o.alamat,o.anggota_perempuan,o.anggota_lansia,o.anggota_disabilitas,o.anggota_total,o.link_dokumentasi,o.link_instagram,o.link_youtube,o.link_tiktok,o.cp_bagian,o.status_dokumen,o.updated_at,(o.logo_key is not null) as has_logo,k.nama_kategori from ormas o join kategori k on k.id=o.kategori_id where o.kode_ormas=? and o.status_publikasi='Publik'`).get(req.params.kode);
+  // Nomor pribadi ketua sengaja TIDAK diambil/dikirim ke katalog publik. Hanya nomor
+  // telepon resmi ormas (telepon_ormas) yang boleh tampil.
+  const o = db.prepare(`select o.id,o.kode_ormas,o.nama_ormas,o.nama_ketua,o.sekretaris,o.bendahara,o.telepon_ormas,o.email_ormas,o.alamat,o.anggota_perempuan,o.anggota_lansia,o.anggota_disabilitas,o.anggota_total,o.link_dokumentasi,o.link_instagram,o.link_youtube,o.link_tiktok,o.cp_bagian,o.status_dokumen,o.updated_at,(o.logo_key is not null) as has_logo,k.nama_kategori from ormas o join kategori k on k.id=o.kategori_id where o.kode_ormas=? and o.status_publikasi='Publik'`).get(req.params.kode);
   if (!o || S('catalog_public') !== 'true') return res.status(404).json({ error: 'Data ormas tidak ditemukan' });
-  o.nomor_whatsapp_ketua = maskPhone(o.nomor_whatsapp_ketua); // privasi: nomor pribadi ketua disamarkan di server (mis. 08********23); nomor telepon ormas tampil normal
   // Batch 10: hanya Company Profile yang dipublikasikan di katalog. PDF lain (SK, domisili, program kerja,
   // badan hukum, SKTO, AD/ART, laporan) tetap tersimpan di Google Drive untuk keperluan verifikasi/admin,
   // tetapi tidak dikirim ke halaman publik dan tidak bisa diunduh dari sini.
@@ -650,9 +702,18 @@ app.post('/api/auth/reset', forgotLimiter, (req, res) => {
 const portalLimiter = limiter();
 const PORTAL_FIELDS = ['nama_ketua', 'sekretaris', 'bendahara', 'nomor_whatsapp_ketua', 'telepon_ormas', 'email_ormas', 'alamat', 'bentuk', 'bidang_kegiatan', 'kemantren', 'legal_status', 'legal_jenis', 'nomor_sk', 'legal_tahun', 'legal_berlaku_sd', 'skto_nomor', 'skto_tahun', 'skto_berlaku_sd', ...INT_FIELDS, 'link_dokumentasi', 'link_instagram', 'link_youtube', 'link_tiktok', 'cp_bagian'];
 const PORTAL_LABELS = {
-  nama_ketua: 'Ketua', sekretaris: 'Sekretaris', bendahara: 'Bendahara', nomor_whatsapp_ketua: 'Telepon pribadi ketua', telepon_ormas: 'Telepon ormas', email_ormas: 'Email ormas', alamat: 'Alamat kantor / sekretariat', bentuk: 'Bentuk', bidang_kegiatan: 'Bidang kegiatan', kemantren: 'Kemantren', legal_status: 'Legal standing: status kepemilikan', legal_jenis: 'Legal standing: jenis', nomor_sk: 'Legal standing: nomor', legal_tahun: 'Legal standing: tahun', legal_berlaku_sd: 'Legal standing: berlaku s/d', skto_nomor: 'SKTO: nomor', skto_tahun: 'SKTO: tahun', skto_berlaku_sd: 'SKTO: berlaku s/d', anggota_total: 'Jumlah total anggota', anggota_perempuan: 'Perempuan', anggota_lansia: 'Lansia', anggota_disabilitas: 'Disabilitas', link_dokumentasi: 'Link dokumentasi', link_instagram: 'Instagram', link_youtube: 'YouTube', link_tiktok: 'TikTok', cp_bagian: 'Bagian Company Profile', logo: 'Logo ormas',
+  nama_ketua: 'Ketua', sekretaris: 'Sekretaris', bendahara: 'Bendahara', nomor_whatsapp_ketua: 'Telepon pribadi ketua', telepon_ormas: 'Telepon ormas', email_ormas: 'Email ormas', alamat: 'Alamat kantor / sekretariat', bentuk: 'Bentuk', bidang_kegiatan: 'Bidang kegiatan', kemantren: 'Kemantren', legal_status: `${DOC_TYPES.legal}: status kepemilikan`, legal_jenis: `${DOC_TYPES.legal}: jenis`, nomor_sk: `${DOC_TYPES.legal}: nomor`, legal_tahun: `${DOC_TYPES.legal}: tahun`, legal_berlaku_sd: `${DOC_TYPES.legal}: berlaku s/d`, skto_nomor: 'SKTO: nomor', skto_tahun: 'SKTO: tahun', skto_berlaku_sd: 'SKTO: berlaku s/d', anggota_total: 'Jumlah total anggota', anggota_perempuan: 'Perempuan', anggota_lansia: 'Lansia', anggota_disabilitas: 'Disabilitas', link_dokumentasi: 'Link dokumentasi', link_instagram: 'Instagram', link_youtube: 'YouTube', link_tiktok: 'TikTok', cp_bagian: 'Bagian Company Profile', logo: 'Logo ormas',
 };
 const dokLabel = (j) => DOC_TYPES[j] || 'Dokumen';
+const LEGAL_FIELDS = new Set(['legal_status', 'legal_jenis', 'nomor_sk', 'legal_tahun', 'legal_berlaku_sd']);
+const sumberCatatanDokumen = (jenis) => (jenis === LEGAL_DOC || jenis === 'badan_hukum' ? 'legal' : 'dokumen');
+const sumberCatatanItem = (key) => (LEGAL_FIELDS.has(key) ? 'legal' : key === 'cp_bagian' ? 'company_profile' : 'identitas');
+// Catatan keputusan admin ikut disimpan sebagai riwayat agar terlihat di panel "Riwayat catatan admin".
+const simpanCatatanKeputusan = (ormasId, sumber, judul, isi, oleh, link = null) => {
+  const s = SUMBER_CATATAN[sumber];
+  if (!s || !String(isi || '').trim()) return null;
+  return catatCatatanAdmin({ ormasId, sumber, kategori: s.kategori, judul, isi, link: link || s.link, oleh });
+};
 const dokSumber = (j) => (j === LEGAL_DOC ? 'legal' : j === 'company_profile' ? 'company_profile' : 'dokumen');
 const dokLink = (j) => (j === LEGAL_DOC ? '/portal/data#sec-legal' : j === 'company_profile' ? '/portal/data#sec-company-profile' : j === 'skto' ? '/portal/data#sec-skto' : '/portal/data#sec-dokumen');
 const statusDokumenOtomatis = (id, legalStatus = null) => {
@@ -789,7 +850,7 @@ app.put('/api/portal/profile', portalAuth(), uploadPending, (req, res) => {
   // Admin boleh menetapkan status "Sudah Memiliki" tanpa PDF, tetapi ormas wajib mengunggah berkasnya.
   const adaLegal = docs.some(([j]) => j === LEGAL_DOC) || exDocs.some((d) => d.jenis_dokumen === LEGAL_DOC)
     || !!db.prepare('select 1 from dokumen_ormas where ormas_id=? and jenis_dokumen=? and pending=0').get(o.id, LEGAL_DOC);
-  if (vals.legal_status === 'ya' && !adaLegal) return fail(req, res, 'PDF Legal Standing wajib diunggah oleh ormas untuk status "Sudah Memiliki".');
+  if (vals.legal_status === 'ya' && !adaLegal) return fail(req, res, `PDF ${DOC_TYPES.legal} wajib diunggah oleh ormas untuk status "Sudah Memiliki".`);
   const wantRemove = b.remove_logo === '1' && !logo && !!o.logo_key;
   const gantiLogo = !!logo || wantRemove;
   if (gantiLogo && itemOf('logo')?.status === 'menunggu') return fail(req, res, 'Perubahan logo masih menunggu verifikasi admin.');
@@ -942,7 +1003,7 @@ function validateOrmas(b) {
   const wa = String(b.nomor_whatsapp_ketua || '').trim(), tp = String(b.telepon_ormas || '').trim(), em = String(b.email_ormas || '').trim();
   if (wa && !/^\+?[0-9][0-9\s-]{7,19}$/.test(wa)) return 'Nomor telepon ketua tidak valid (contoh: 081234567890 atau +6281234567890)';
   if (tp && !/^\+?[0-9][0-9\s-]{7,19}$/.test(tp)) return 'Nomor telepon ormas tidak valid (contoh: 0274512345 atau 081234567890)';
-  if (b.legal_status && !LEGAL_STATUS.includes(String(b.legal_status).trim().toLowerCase())) return 'Status Legal Standing harus YA atau TIDAK';
+  if (b.legal_status && !LEGAL_STATUS.includes(String(b.legal_status).trim().toLowerCase())) return `Status ${DOC_TYPES.legal} harus YA atau TIDAK`;
   if (em && !/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(em)) return 'Email ormas tidak valid';
   for (const k of ['legal_tahun', 'skto_tahun']) if (b[k] && !/^(19|20)\d{2}$/.test(String(b[k]).trim())) return 'Tahun harus 4 digit (contoh: 2021)';
   if (b.kemantren && !KEMANTREN.includes(b.kemantren)) return 'Kemantren tidak valid';
@@ -961,7 +1022,7 @@ function validateOrmas(b) {
   if (ld && !urlOk(ld)) return 'Link dokumentasi harus berupa tautan yang diawali http:// atau https://';
   const ig = igUrl(b.link_instagram);
   if (ig && !(urlOk(ig) && /(^|\.)instagram\.com$/i.test(new URL(ig).hostname))) return 'Link Instagram tidak valid (contoh: https://instagram.com/namaormas atau @namaormas)';
-  if (String(b.cp_bagian || '') && String(b.cp_bagian).split(',').some((x) => !['deskripsi', 'visi', 'misi', 'legal', 'bidang', 'dana', 'anggota', 'pengurus', 'program'].includes(x))) return 'Pilihan bagian Company Profile tidak valid';
+  if (String(b.cp_bagian || '') && String(b.cp_bagian).split(',').some((x) => !['deskripsi', 'visi', 'misi', 'legal', 'bidang', 'dana', 'anggota', 'pengurus', 'program', 'struktur', 'foto'].includes(x))) return 'Pilihan bagian Company Profile tidak valid';
   for (const [k, re, nm] of [['link_youtube', /(^|\.)(youtube\.com|youtu\.be)$/i, 'YouTube'], ['link_tiktok', /(^|\.)tiktok\.com$/i, 'TikTok']]) {
     const v = String(b[k] || '').trim();
     if (v && !(urlOk(v) && re.test(new URL(v).hostname))) return `Link ${nm} tidak valid (contoh: https://${nm === 'YouTube' ? 'youtube.com/@namaormas' : 'tiktok.com/@namaormas'})`;
@@ -997,11 +1058,15 @@ app.get('/api/admin/ormas/:id', auth('view_ormas'), (req, res) => {
   if (!o) return res.status(404).json({ error: 'Data tidak ditemukan' });
   o.exp = expiryInfo(o);
   o.docs = db.prepare('select id,jenis_dokumen,nama_file,ukuran_file,uploaded_at,pending,status_verifikasi,catatan_verifikasi,verifikasi_at,perlu_verifikasi_ulang from dokumen_ormas where ormas_id=? and pending=0 order by id').all(o.id);
+  // Kompatibilitas data lama: berkas legal bisa tersimpan sebagai 'badan_hukum'.
+  // Jenis baru 'legal' tetap diutamakan, lalu unggahan lama dipakai sebagai cadangan.
   o.legal_dok = db.prepare(`select id,nama_file,ukuran_file,uploaded_at,pending,status_verifikasi,catatan_verifikasi,verifikasi_at,uploaded_by,perlu_verifikasi_ulang
-    from dokumen_ormas where ormas_id=? and jenis_dokumen=? order by id desc`).all(o.id, LEGAL_DOC);
+    from dokumen_ormas where ormas_id=? and jenis_dokumen in (?, 'badan_hukum')
+    order by case when jenis_dokumen=? then 0 else 1 end, id desc`).all(o.id, LEGAL_DOC, LEGAL_DOC);
   o.dokumen_verifikasi = verifikasiOrmasOf(o.id, o.legal_status);
   o.perubahan_items = itemPerubahan(o.id, true);
   o.riwayat_dokumen = riwayatDokumenOf(o.id, null, 120);
+  o.catatan_admin = catatanOf(o.id);
   o.legal_status_detail = statusLegal(o.id, o.legal_status);
   const pd = pendingOf(o.id);
   // Berkas usulan tetap ditampilkan walau tabel usulan lama sudah dibersihkan setelah
@@ -1114,12 +1179,22 @@ const sendWA = async (to, message, opts = {}) => {
 app.post('/api/public/daftar', daftarLimiter, uploadPending, (req, res) => {
   const kid = db.prepare('select id from kategori order by urutan,id').get()?.id;
   const b = { ...req.body, kategori_id: kid };
-  const logo = req.files?.logo?.[0], docs = uploadedDocs(req).filter(([j]) => j !== 'skto'); // pendaftar tidak mengunggah SKTO
+  const logo = req.files?.logo?.[0];
+  // Pendaftar tidak mengunggah SKTO. Salinan Badan Hukum (PDF legal) hanya disimpan bila
+  // status kepemilikan "ya"; selain itu berkas diabaikan agar tidak dianggap dokumen legal.
+  const legalYa = String(b.legal_status ?? '').trim().toLowerCase() === 'ya';
+  const docs = uploadedDocs(req).filter(([j]) => j !== 'skto' && (j !== LEGAL_DOC || legalYa));
   const kat = String(b.kategori_nama || '').trim().replace(/\s+/g, ' ');
-  // Ketentuan pendaftaran: logo PNG/JPG/JPEG maks. 1 MB, semua kolom wajib terisi, AD/ART dan Company Profile wajib diunggah
+  // Ketentuan pendaftaran: logo PNG/JPG/JPEG maks. 1 MB, kolom wajib terisi, AD/ART + Company Profile,
+  // serta tiga dokumen inti: SK Pengurusan, Surat Keterangan Domisili, dan Program Kerja.
   const kosong = [['bentuk', 'Bentuk ormas'], ['bidang_kegiatan', 'Bidang kegiatan'], ['kemantren', 'Kemantren'], ['sekretaris', 'Sekretaris'], ['bendahara', 'Bendahara'], ['email_ormas', 'Email ormas'], ['anggota_total', 'Total anggota'], ['anggota_perempuan', 'Anggota perempuan'], ['anggota_lansia', 'Anggota lansia'], ['anggota_disabilitas', 'Anggota disabilitas']].find(([k]) => !String(b[k] ?? '').trim());
+  const kurang = DOK_WAJIB.filter((j) => !docs.some(([x]) => x === j)).map((j) => DOC_TYPES[j]);
   const err0 = !logo ? 'Logo ormas wajib diunggah' : !['image/png', 'image/jpeg'].includes(logo.mimetype) ? 'Logo harus berformat PNG, JPG, atau JPEG' : logo.size > 1048576 ? 'Ukuran logo maksimal 1 MB'
-    : kosong ? `${kosong[1]} wajib diisi` : !docs.some(([j]) => j === 'adart') ? 'Dokumen AD/ART wajib diunggah' : !docs.some(([j]) => j === 'company_profile') ? 'Company Profile wajib diunggah' : null;
+    : kosong ? `${kosong[1]} wajib diisi` : !docs.some(([j]) => j === 'adart') ? 'Dokumen AD/ART wajib diunggah'
+      : !docs.some(([j]) => j === 'company_profile') ? 'Company Profile wajib diunggah'
+        : kurang.length ? `Dokumen wajib belum diunggah: ${kurang.join(', ')}`
+          : legalYa && !docs.some(([j]) => j === LEGAL_DOC) ? `${DOC_TYPES.legal} wajib diunggah karena status "Ya, sudah memiliki"`
+            : null;
   if (err0) return fail(req, res, err0);
   const err = !kid ? 'Sistem belum siap menerima pendaftaran' : !kat || kat.length > 100 ? 'Kategori wajib diisi (maks. 100 karakter)'
     : validateOrmas(b) || (!waNumber(b.nomor_whatsapp_ketua) ? 'Nomor WhatsApp ketua wajib diisi dengan benar (contoh: 081234567890)' : !String(b.nama_ketua || '').trim() ? 'Nama ketua wajib diisi' : !String(b.alamat || '').trim() ? 'Alamat wajib diisi' : null);
@@ -1139,7 +1214,8 @@ app.post('/api/public/daftar', daftarLimiter, uploadPending, (req, res) => {
     siapkanItemPendaftaran(pid, { ...data, nama_ormas: nama, kategori_nama: kat }, docs.map(([j]) => j), logo?.filename || null);
     catatRiwayat(pid, 'tindaklanjuti', 'Pendaftaran dikirim', null, 'ormas');
   })();
-  (req.files?.skto || []).forEach((f) => fs.rm(f.path, { force: true }, () => {}));
+  const buang = [...(req.files?.skto || []), ...(legalYa ? [] : (req.files?.legal || []))];
+  buang.forEach((f) => fs.rm(f.path, { force: true }, () => {}));
   notify({ jenis: 'admin', judul: `Pendaftaran ormas baru: ${nama}`, pesan: 'Ada ormas baru yang mendaftar. TINDAK LANJUTI!' });
   liveBroadcast(); // rute /public tidak memicu sinyal otomatis
   res.json({ ok: true, tracking_id: akses.tracking_id });
@@ -1435,7 +1511,7 @@ app.post('/api/admin/ormas/:id/dok/:dokumen_id/verifikasi', auth('manage_ormas')
   // Query memakai ormas_id + dokumen_id: ID dokumen milik ormas lain harus ditolak.
   const d = db.prepare('select * from dokumen_ormas where id=? and ormas_id=? and jenis_dokumen is not null').get(dokId, id);
   if (!o || !d) return res.status(404).json({ error: 'Dokumen tidak ditemukan pada ormas ini' });
-  if (d.jenis_dokumen === LEGAL_DOC && o.legal_status !== 'ya') return res.status(400).json({ error: 'Status kepemilikan harus "Sudah Memiliki" sebelum memverifikasi Legal Standing' });
+  if ((d.jenis_dokumen === LEGAL_DOC || d.jenis_dokumen === 'badan_hukum') && o.legal_status !== 'ya') return res.status(400).json({ error: `Status kepemilikan harus "Sudah Memiliki" sebelum memverifikasi ${DOC_TYPES.legal}` });
   if (d.status_verifikasi === 'terverifikasi' && !d.pending) return res.status(409).json({ error: `${dokLabel(d.jenis_dokumen)} sudah disetujui dan terkunci.` });
   const status = ['terverifikasi', 'perlu_perbaikan'].includes(req.body?.status) ? req.body.status : '';
   if (!status) return res.status(400).json({ error: 'Status verifikasi tidak valid' });
@@ -1516,11 +1592,12 @@ app.post('/api/admin/ormas/:id/dok/:dokumen_id/verifikasi', auth('manage_ormas')
   catatRiwayatDokumen({ ormasId: id, dokumenId: d.id, jenis: d.jenis_dokumen, nama: dokLabel(d.jenis_dokumen), namaFile: d.nama_file,
     aksi: status === 'terverifikasi' ? 'setujui' : 'tolak', status, catatan, oleh: req.admin.username });
   const keputusan = status === 'terverifikasi' ? 'disetujui' : 'perlu perbaikan';
+  simpanCatatanKeputusan(id, sumberCatatanDokumen(d.jenis_dokumen), `${dokLabel(d.jenis_dokumen)} ${keputusan}`, catatan, req.admin.username);
   log(req, 'verifikasi_dokumen', id, `${dokLabel(d.jenis_dokumen)} ${o.kode_ormas}: ${keputusan}${catatan ? ` — ${catatan}` : ''}`);
   notifAdmin(req, `${o.kode_ormas}: ${dokLabel(d.jenis_dokumen)} ${keputusan}`, id);
   notifOrmas(id, status === 'terverifikasi'
-    ? { kategori: 'Information', jenis: d.jenis_dokumen === LEGAL_DOC ? 'legal' : 'verifikasi', judul: `${dokLabel(d.jenis_dokumen)} disetujui`, pesan: `${dokLabel(d.jenis_dokumen)} Anda sudah diverifikasi admin.` }
-    : { kategori: 'Required Action', jenis: d.jenis_dokumen === LEGAL_DOC ? 'legal' : 'revisi', judul: `${dokLabel(d.jenis_dokumen)} perlu perbaikan`, pesan: catatan });
+    ? { kategori: 'Information', jenis: [LEGAL_DOC, 'badan_hukum'].includes(d.jenis_dokumen) ? 'legal' : 'verifikasi', judul: `${dokLabel(d.jenis_dokumen)} disetujui`, pesan: `${dokLabel(d.jenis_dokumen)} Anda sudah diverifikasi admin.` }
+    : { kategori: 'Required Action', jenis: [LEGAL_DOC, 'badan_hukum'].includes(d.jenis_dokumen) ? 'legal' : 'revisi', judul: `${dokLabel(d.jenis_dokumen)} perlu perbaikan`, pesan: catatan });
   if (driveWarning) console.warn(`[Drive] ${o.kode_ormas}: ${DRIVE_WARNING}`);
   res.json({ ok: true, status, catatan: status === 'perlu_perbaikan' ? catatan : null, ...(driveWarning ? { warning: DRIVE_WARNING } : {}) });
 });
@@ -1579,6 +1656,7 @@ app.post('/api/admin/ormas/:id/item/:item_id/verifikasi', auth('manage_ormas'), 
   organizeOrmas(id);
   catatRiwayatDokumen({ ormasId: id, jenis: key, nama: it.label, aksi: status === 'terverifikasi' ? 'setujui' : 'tolak', status, catatan,
     oleh: req.admin.username, tipe: it.tipe });
+  simpanCatatanKeputusan(id, sumberCatatanItem(key), `${it.label} ${status === 'terverifikasi' ? 'disetujui' : 'perlu perbaikan'}`, catatan, req.admin.username);
   log(req, 'verifikasi_item', id, `${it.label} ${o.kode_ormas}: ${status === 'terverifikasi' ? 'disetujui' : `perlu perbaikan: ${catatan}`}`);
   notifAdmin(req, `${o.kode_ormas}: ${it.label} ${status === 'terverifikasi' ? 'disetujui' : 'perlu perbaikan'}`, id);
   notifOrmas(id, status === 'terverifikasi'
@@ -1609,6 +1687,7 @@ app.post('/api/admin/ormas/:id/reject', auth('manage_ormas'), (req, res) => {
     db.prepare('delete from perubahan_ormas where ormas_id=?').run(id);
     db.prepare('update ormas set status_dokumen=?,catatan_penolakan=?,updated_at=?,updated_by=? where id=?').run(statusDokumenOtomatis(id), catatan, now(), req.admin.id, id);
   })();
+  simpanCatatanKeputusan(id, 'revisi', `Perubahan ${o.kode_ormas} ditolak`, catatan, req.admin.username);
   log(req, 'tolak_perubahan', id, `Menolak perubahan dari ormas ${o.kode_ormas}${catatan ? ': ' + catatan : ''}`);
   notifAdmin(req, `Menolak perubahan dari ${o.kode_ormas} (${o.nama_ormas})`, id);
   notifOrmas(id, { kategori: 'Required Action', jenis: 'revisi', judul: 'Permintaan revisi: perubahan ditolak admin', pesan: catatan || 'Perubahan yang Anda ajukan ditolak admin. Periksa data dan dokumen Anda, lalu ajukan kembali.' });
@@ -1671,7 +1750,7 @@ app.get('/api/admin/export/ormas', auth('export'), (req, res) => {
   log(req, 'ekspor_csv', null, `Ekspor Excel ${items.length} data ormas`);
   const legalLabel = (s) => ({ ya: 'Ya', tidak: 'Tidak' })[s] || 'Belum ditentukan';
   sendXlsx(res, `data-ormas-${today()}.xlsx`,
-    ['ID Ormas', 'Nama Ormas', 'Bidang (Kategori)', 'Bentuk', 'Bidang Kegiatan', 'Kemantren', 'Alamat Kantor/Sekretariat', 'Nomor Telepon Ketua', 'Nomor Telepon Ormas', 'Email Ormas', 'Ketua', 'Sekretaris', 'Bendahara', 'Memiliki Legal Standing', 'Legal Standing - Jenis', 'Legal Standing - Nomor', 'Legal Standing - Tahun', 'Legal Standing - Berlaku s/d', 'SKTO - Nomor', 'SKTO - Tahun', 'SKTO - Berlaku s/d', 'Status Validasi', 'Jumlah Anggota', 'Anggota Perempuan', 'Anggota Lansia', 'Anggota Disabilitas', 'Link Dokumentasi', 'Instagram', 'Status Dokumen', 'Status Operasional', 'Status Publikasi', 'Dokumen Wajib Terunggah (dari 5)', 'Tanggal Dibuat', 'Tanggal Diperbarui'],
+    ['ID Ormas', 'Nama Ormas', 'Bidang (Kategori)', 'Bentuk', 'Bidang Kegiatan', 'Kemantren', 'Alamat Kantor/Sekretariat', 'Nomor Telepon Ketua', 'Nomor Telepon Ormas', 'Email Ormas', 'Ketua', 'Sekretaris', 'Bendahara', 'Memiliki Salinan Badan Hukum / Legal Standing', 'Salinan Badan Hukum / Legal Standing - Jenis', 'Salinan Badan Hukum / Legal Standing - Nomor', 'Salinan Badan Hukum / Legal Standing - Tahun', 'Salinan Badan Hukum / Legal Standing - Berlaku s/d', 'SKTO - Nomor', 'SKTO - Tahun', 'SKTO - Berlaku s/d', 'Status Validasi', 'Jumlah Anggota', 'Anggota Perempuan', 'Anggota Lansia', 'Anggota Disabilitas', 'Link Dokumentasi', 'Instagram', 'Status Dokumen', 'Status Operasional', 'Status Publikasi', 'Dokumen Wajib Terunggah (dari 4)', 'Tanggal Dibuat', 'Tanggal Diperbarui'],
     items.map((o) => [o.kode_ormas, o.nama_ormas, o.nama_kategori, o.bentuk, o.bidang_kegiatan, o.kemantren, o.alamat, o.nomor_whatsapp_ketua, o.telepon_ormas, o.email_ormas, o.nama_ketua, o.sekretaris, o.bendahara, legalLabel(o.legal_status), o.legal_jenis, o.nomor_sk, o.legal_tahun, o.legal_berlaku_sd, o.skto_nomor, o.skto_tahun, o.skto_berlaku_sd, o.validasi, o.anggota_total, o.anggota_perempuan, o.anggota_lansia, o.anggota_disabilitas, o.link_dokumentasi, o.link_instagram, o.status_dokumen, o.status_operasional, o.status_publikasi, o.jumlah_dok, o.created_at, o.updated_at]));
 });
 // --- Log ---
@@ -1740,7 +1819,8 @@ app.delete('/api/admin/accounts/:id', auth('manage_admins'), (req, res) => {
 });
 
 // --- Pengaturan ---
-const SETTING_KEYS = ['app_name', 'max_pdf_mb', 'session_minutes', 'login_max_attempts', 'catalog_public', 'recovery_from'];
+const SETTING_KEYS = ['app_name', 'max_pdf_mb', 'session_minutes', 'login_max_attempts', 'catalog_public', 'recovery_from', 'maintenance_mode', 'maintenance_message'];
+const BOOL_SETTINGS = ['catalog_public', 'maintenance_mode'];
 app.get('/api/admin/settings', auth('manage_settings'), (req, res) => res.json({
   settings: Object.fromEntries(SETTING_KEYS.map((k) => [k, S(k)])), timezone: 'Asia/Jakarta',
   categories: db.prepare('select * from kategori order by urutan,id').all(),
@@ -1752,7 +1832,7 @@ app.put('/api/admin/settings', auth('manage_settings'), (req, res) => {
   if (!rng('session_minutes', 5, 1440)) return res.status(400).json({ error: 'Masa sesi 5-1440 menit' });
   if (!rng('login_max_attempts', 3, 50)) return res.status(400).json({ error: 'Batas percobaan login 3-50' });
   if (!/^[^@\s]+@[^@\s]+$/.test(b.recovery_from || '')) return res.status(400).json({ error: 'Email pengirim tidak valid' });
-  db.transaction(() => SETTING_KEYS.forEach((k) => setSetting(k, k === 'catalog_public' ? (b[k] === true || b[k] === 'true') : String(b[k]).trim())))();
+  db.transaction(() => SETTING_KEYS.forEach((k) => setSetting(k, BOOL_SETTINGS.includes(k) ? (b[k] === true || b[k] === 'true' ? 'true' : 'false') : String(b[k] ?? '').trim())))();
   log(req, 'ubah_pengaturan', null, 'Mengubah pengaturan sistem'); notifAdmin(req, 'Mengubah pengaturan sistem'); res.json({ ok: true });
 });
 app.put('/api/admin/categories', auth('manage_settings'), (req, res) => {
@@ -1797,6 +1877,36 @@ setupBatch({ app, auth, portalAuth, upload, uploadPending, toDrive, siapkanFolde
 setupCatatan({ app, auth, portalAuth, log });
 // --- Batch 10: tracking pendaftaran, verifikasi kode akses, revisi 30 hari (lihat tracking.js) ---
 setupTracking({ app, limiter, auth, uploadPending, cleanName, log, liveBroadcast, sendWA, sendMail: (to, subject, text) => sendMail(to, subject, text).then(() => true).catch((e) => { console.error('[EMAIL] Gagal mengirim notifikasi tracking:', e.message); return false; }) });
+
+// --- Mode pemeliharaan: halaman ---
+function sendMaintenancePage(req, res) {
+  // Halaman maintenance tidak boleh di-cache: setelah Super Admin mematikan mode,
+  // browser harus segera memuat situs normal, termasuk saat tombol Back ditekan.
+  res.status(maintenanceOn() ? 503 : 200);
+  res.set({ 'Cache-Control': 'no-store, no-cache, must-revalidate, proxy-revalidate', Pragma: 'no-cache', Expires: '0', 'Retry-After': '10' });
+  res.removeHeader('Content-Security-Policy'); // halaman pemeliharaan memakai CSS/JS inline
+  try {
+    let html = fs.readFileSync(MAINTENANCE_FILE, 'utf8');
+    const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c] || c));
+    // Catatan/pesan resmi dari Super Admin (kolom "Pesan perawatan" di Pengaturan).
+    const catatan = String(S('maintenance_message') || '').trim();
+    let items = '';
+    if (catatan) {
+      items += `<div style="border:3px solid #1E1B4B;border-radius:14px;background:#FEF3C7;padding:14px 18px;box-shadow:6px 6px 0 #1E1B4B;"><div style="font-family:'JetBrains Mono',monospace;font-weight:700;font-size:11px;letter-spacing:.1em;color:#B45309;">CATATAN DARI SUPER ADMIN</div><div style="font-size:15px;font-weight:700;color:#1E1B4B;white-space:pre-wrap;">${esc(catatan)}</div></div>`;
+    }
+    const pengumuman = db.prepare(`select id,kategori,judul,pesan from pengumuman where aktif=1 and ormas_id is null order by id desc limit 5`).all();
+    for (const p of pengumuman) {
+      items += `<div style="border:3px solid #1E1B4B;border-radius:14px;background:#fff;padding:14px 18px;box-shadow:6px 6px 0 #F59E0B;"><div style="font-family:'JetBrains Mono',monospace;font-weight:700;font-size:11px;letter-spacing:.1em;color:#0D9488;">${esc(p.kategori || 'PENGUMUMAN')}</div><div style="font-weight:800;font-size:18px;color:#1E1B4B;">${esc(p.judul)}</div><div style="font-size:14px;color:#334155;">${esc(p.pesan)}</div></div>`;
+    }
+    if (items) html = html.replace('<!--PENGUMUMAN-->', items);
+    return res.type('html').send(html);
+  } catch {
+    return res.type('html').send(`<!doctype html><html lang="id"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Sedang Dirawat | SIDOMAS</title></head><body style="font-family:system-ui,sans-serif;display:grid;min-height:100vh;place-items:center;margin:0;background:#fffbeb;color:#1e1b4b"><main style="max-width:34rem;padding:2rem;text-align:center"><h1>SIDOMAS sedang dirawat</h1><p>Kami sedang melakukan pemeliharaan agar data tetap aman. Silakan coba lagi beberapa saat lagi.</p></main></body></html>`);
+  }
+}
+app.get('/', (req, res, next) => { if (maintenanceOn() && !adminBypassesMaint(getAdmin(req))) return sendMaintenancePage(req, res); return next(); });
+app.get('/maintenance', (req, res) => sendMaintenancePage(req, res));
+app.get('/maintenance.html', (req, res) => sendMaintenancePage(req, res));
 
 // ---------- Static & error ----------
 app.use('/api', (req, res) => res.status(404).json({ error: 'Endpoint tidak ditemukan' }));

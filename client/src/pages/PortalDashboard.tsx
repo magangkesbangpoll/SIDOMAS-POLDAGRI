@@ -1,8 +1,8 @@
 import React from 'react';
 import { Link, useNavigate } from 'react-router-dom';
-import { AlertCircle, AlertTriangle, ArrowRight, Bell, BookOpen, Building2, CheckCheck, CheckCircle2, ClipboardList, Info, Megaphone, ShieldAlert, ShieldCheck } from 'lucide-react';
+import { AlertCircle, AlertTriangle, ArrowRight, Bell, BookOpen, Building2, CheckCheck, CheckCircle2, ClipboardList, Download, Info, Megaphone, ShieldAlert, ShieldCheck } from 'lucide-react';
 import { api } from '../api';
-import { Badge, DokumenStatusBadge, Empty, ErrorBox, LaporanBadge, LegalBadge, Loading, NotifKategoriBadge, Skeleton, fmtDate, labelLaporan, labelVerifikasiDokumen, useFetch, useToast } from '../ui';
+import { Badge, DokumenStatusBadge, Empty, ErrorBox, LaporanBadge, LEGAL_NAME, LegalBadge, Loading, NotifKategoriBadge, Skeleton, TEMPLATE_LAP, fmtDate, labelLaporan, labelVerifikasiDokumen, tglIndo, useFetch, useToast } from '../ui';
 import { ChangePassword } from './AdminAuth';
 import { PortalHeader, usePortalAuth } from './Portal';
 
@@ -30,6 +30,44 @@ const Kartu = ({ label, value, catatan, tone = 'text-gold', icon: Icon, ok }: an
 
 const Panel = ({ title, action, children, className = '' }: any) => <section className={`card min-w-0 p-5 ${className}`}><div className="mb-4 flex flex-wrap items-center justify-between gap-2"><h2 className="card-title">{title}</h2>{action}</div>{children}</section>;
 
+// Pengingat laporan tahunan: warna bergeser dari kuning ke merah seiring mendekatnya
+// batas akhir 10 Januari, lengkap dengan hitung mundur dan tanda seru yang jelas.
+function PengingatLaporan({ p }: { p: any }) {
+  const sisa = Number(p.sisa_hari);
+  const urgensi = Math.max(0, Math.min(100, Number(p.urgensi) || 0));
+  const tone = `color-mix(in srgb, rgb(var(--bad)) ${urgensi}%, rgb(var(--warn)))`;
+  const soft = `color-mix(in srgb, ${tone} 14%, transparent)`;
+  const mendesak = sisa <= 7;
+  const teksSisa = sisa > 0 ? `${sisa} hari lagi` : sisa === 0 ? 'Hari ini batas akhir' : 'Batas akhir sudah lewat';
+  return (
+    <section className="card-solid relative overflow-hidden !rounded-3xl p-5" style={{ borderColor: tone, background: `linear-gradient(135deg, ${soft}, transparent 65%)` }} aria-label="Pengingat laporan tahunan">
+      <span aria-hidden="true" className="absolute inset-x-0 top-0 h-1.5" style={{ background: tone }} />
+      <div className="flex flex-wrap items-start gap-3">
+        <span aria-hidden="true" className={`grid h-12 w-12 shrink-0 place-items-center rounded-2xl border-2 text-2xl font-black leading-none ${mendesak ? 'animate-pulse' : ''}`} style={{ color: tone, borderColor: `color-mix(in srgb, ${tone} 55%, transparent)`, background: soft }}>!</span>
+        <div className="min-w-0 flex-1">
+          <div className="flex flex-wrap items-center gap-2">
+            <h2 className="text-base font-extrabold text-ink">Pengingat Laporan Kegiatan Tahunan {p.tahun}</h2>
+            <LaporanBadge status={p.status} />
+            <span className="chip" style={{ color: tone }}>{mendesak ? 'MENDESAK' : 'PENGINGAT'}</span>
+          </div>
+          <p className="mt-2 text-sm font-semibold text-ink">Lengkapi dan kirim laporan tahunan selambat-lambatnya <b style={{ color: tone }}>10 Januari {Number(p.tahun) + 1}</b>.</p>
+          <p className="mt-1 text-xs text-muted">Status: {p.status_label} · Kelengkapan {p.kelengkapan}% ({p.lengkap}/{p.total} indikator)</p>
+          <div className="mt-3 flex flex-wrap items-end justify-between gap-2">
+            <div>
+              <p className="text-2xl font-extrabold leading-none" style={{ color: tone }}>{teksSisa}</p>
+              <p className="mt-1 text-xs text-muted">Batas akhir {tglIndo(p.deadline)}</p>
+            </div>
+            <Link className="btn-p shrink-0" to={p.link}>Buka halaman laporan <ArrowRight size={14} /></Link>
+          </div>
+          <div className="mt-3 h-2 overflow-hidden rounded-full bg-soft" role="progressbar" aria-valuenow={urgensi} aria-valuemin={0} aria-valuemax={100} aria-label="Kedekatan batas akhir laporan">
+            <div className="h-full rounded-full transition-all" style={{ width: `${Math.max(4, urgensi)}%`, background: tone }} />
+          </div>
+        </div>
+      </div>
+    </section>
+  );
+}
+
 export function PortalDashboard() {
   const nav = useNavigate(); const toast = useToast();
   const { me, err, load } = usePortalAuth();
@@ -53,6 +91,9 @@ export function PortalDashboard() {
     <div className="min-h-screen">
       <PortalHeader />
       <main className="stagger mx-auto max-w-6xl space-y-4 px-3 py-5 sm:px-4">
+        {/* Pengingat laporan tahunan ditempatkan paling atas agar langsung terlihat ormas. */}
+        {d?.laporan?.pengingat && <PengingatLaporan p={d.laporan.pengingat} />}
+
         {/* Prioritas utama: hanya tampil bila ada pengumuman, dokumen akan habis, atau data perlu diperbarui. */}
         {adaPrioritas && <div className="grid gap-4 lg:grid-cols-2 xl:grid-cols-3">
           {!!d.pengumuman?.length && <section className="card-solid relative overflow-hidden !rounded-3xl border-gold/50 p-5" aria-label="Pengumuman SIDOMAS">
@@ -91,29 +132,23 @@ export function PortalDashboard() {
           </div>
         </section>}
 
-        {/* Revisi Legal Standing: kepemilikan, unggahan, dan verifikasi adalah tiga keadaan yang berbeda. */}
-        {d?.legal && !d.legal.lengkap && <section className="card border-warn/40 p-5" aria-label="Status Legal Standing">
+        {/* Revisi Salinan Badan Hukum / Legal Standing: kepemilikan, unggahan, dan verifikasi adalah tiga keadaan yang berbeda. */}
+        {d?.legal && !d.legal.lengkap && <section className="card border-warn/40 p-5" aria-label={`Status ${LEGAL_NAME}`}>
           <div className="flex flex-wrap items-start justify-between gap-3">
             <div className="min-w-0">
-              <p className="eyebrow">Legal Standing</p>
+              <p className="eyebrow">{LEGAL_NAME}</p>
               <h2 className="mt-1 text-base font-extrabold text-ink">{d.legal.status_lengkap}</h2>
               <p className="mt-1 text-xs text-muted">
-                {d.legal.status === 'tidak' ? 'Status ditetapkan "Belum Memiliki", sehingga belum dihitung lengkap. Bila ternyata memiliki Legal Standing, ubah status menjadi "Sudah Memiliki" dengan berkas terverifikasi.'
-                  : d.legal.perlu_upload ? 'Ormas tercatat sudah memiliki Legal Standing, tetapi PDF-nya belum diunggah ke SIDOMAS.'
+                {d.legal.status === 'tidak' ? `Status ditetapkan "Belum Memiliki", sehingga belum dihitung lengkap. Bila ternyata memiliki ${LEGAL_NAME}, ubah status menjadi "Sudah Memiliki" dengan berkas terverifikasi.`
+                  : d.legal.perlu_upload ? `Ormas tercatat sudah memiliki ${LEGAL_NAME}, tetapi PDF-nya belum diunggah ke SIDOMAS.`
                   : d.legal.status_verifikasi === 'menunggu' ? 'PDF sudah diterima dan menunggu verifikasi admin. Belum dihitung lengkap.'
                     : d.legal.status_verifikasi === 'perlu_perbaikan' ? `Admin meminta perbaikan: ${d.legal.dokumen?.catatan || 'periksa kembali berkas Anda'}.`
-                      : 'Lengkapi status kepemilikan dan PDF Legal Standing Anda.'}
+                      : `Lengkapi status kepemilikan dan PDF ${LEGAL_NAME} Anda.`}
               </p>
               {d.legal.dokumen?.nama_file && <p className="mt-1 text-[11px] text-muted">Berkas terakhir: {d.legal.dokumen.nama_file} · <b className={d.legal.status_verifikasi === 'perlu_perbaikan' ? 'text-bad' : d.legal.status_verifikasi === 'terverifikasi' ? 'text-ok' : 'text-warn'}>{d.legal.label_verifikasi}</b></p>}
             </div>
-            <Link className="btn-p" to={d.legal.link || '/portal/data#sec-legal'}>{d.legal.perlu_upload ? 'Unggah Legal Standing' : 'Periksa Legal Standing'} <ArrowRight size={14} /></Link>
+            <Link className="btn-p" to={d.legal.link || '/portal/data#sec-legal'}>{d.legal.perlu_upload ? `Unggah ${LEGAL_NAME}` : `Periksa ${LEGAL_NAME}`} <ArrowRight size={14} /></Link>
           </div>
-        </section>}
-
-        {d?.laporan?.pengingat && <section className="card-solid !rounded-3xl border-bad/40 p-5" aria-label="Pengingat laporan tahunan">
-          <div className="flex flex-wrap items-center gap-2"><AlertTriangle size={18} className="text-warn" /><h2 className="text-base font-extrabold text-ink">Pengingat Laporan Kegiatan Tahunan {d.laporan.tahun}</h2><LaporanBadge status={d.laporan.status} /></div>
-          <p className="mt-2 whitespace-pre-line text-xs text-muted">{d.laporan.pengingat.pesan}</p>
-          <Link className="btn-p mt-3" to={d.laporan.link}>Buka halaman laporan <ArrowRight size={14} /></Link>
         </section>}
 
         <section className="card relative overflow-hidden !rounded-3xl p-5 md:p-7">
@@ -153,7 +188,7 @@ export function PortalDashboard() {
             <div className="stagger grid grid-cols-2 gap-3 lg:grid-cols-4">
               <Kartu label="Profil" value={d.profil.status_dokumen} catatan={`Diperbarui ${fmtDate(d.profil.updated_at)}`} ok={d.profil.status_dokumen === 'Lengkap'} icon={Building2} tone={d.profil.status_dokumen === 'Lengkap' ? 'text-ok' : 'text-bad'} />
               <Kartu label="Company Profile" value={d.company_profile.status} catatan={`${d.company_profile.terisi}/${d.company_profile.total} bagian terisi`} ok={d.company_profile.status === 'Lengkap'} icon={BookOpen} tone={d.company_profile.status === 'Lengkap' ? 'text-ok' : 'text-bad'} />
-              <Kartu label="Legal Standing" value={d.legal.status_lengkap || 'Belum ditentukan'} catatan={`${d.legal.label_verifikasi || d.legal.status_verifikasi || '-'}${d.legal.dokumen?.catatan ? ` · ${d.legal.dokumen.catatan}` : ''}${d.legal.jenis ? ` · ${d.legal.jenis}` : ''}`} ok={!!d.legal.lengkap} icon={ShieldCheck} tone={d.legal.lengkap ? 'text-ok' : 'text-bad'} />
+              <Kartu label={LEGAL_NAME} value={d.legal.status_lengkap || 'Belum ditentukan'} catatan={`${d.legal.label_verifikasi || d.legal.status_verifikasi || '-'}${d.legal.dokumen?.catatan ? ` · ${d.legal.dokumen.catatan}` : ''}${d.legal.jenis ? ` · ${d.legal.jenis}` : ''}`} ok={!!d.legal.lengkap} icon={ShieldCheck} tone={d.legal.lengkap ? 'text-ok' : 'text-bad'} />
               <Kartu label="Laporan Tahunan" value={labelLaporan(d.laporan.status)} catatan={`Tahun ${d.laporan.tahun} · ${d.laporan.kelengkapan ?? 0}% lengkap · ${d.laporan.arsip} arsip`} ok={d.laporan.status === 'selesai'} icon={ClipboardList} tone={d.laporan.status === 'selesai' ? 'text-ok' : 'text-bad'} />
             </div>
 
@@ -217,8 +252,9 @@ export function PortalDashboard() {
                   <div className="flex flex-wrap items-center gap-2 text-sm"><LaporanBadge status={d.laporan.status} /><span className="text-muted">Tahun {d.laporan.tahun}{d.laporan.dikirim_at ? ` · dikirim ${fmtDate(d.laporan.dikirim_at)}` : ''}</span></div>
                   <div className="mt-2 text-xs text-muted">Kelengkapan {d.laporan.kelengkapan ?? 0}% ({d.laporan.lengkap ?? 0}/{d.laporan.total ?? 2} indikator)</div>
                   <div className="mt-1.5 h-1.5 overflow-hidden rounded-full bg-soft"><div className="h-full rounded-full bg-gold transition-all" style={{ width: `${d.laporan.kelengkapan ?? 0}%` }} /></div>
-                  {d.laporan.pengingat && <div className="note-warn mt-3 !text-xs"><b>Pengingat Laporan Kegiatan Tahunan.</b> {d.laporan.pengingat.pesan.split('\n\n')[1]}</div>}
+                  {d.laporan.pengingat && <div className="note-warn mt-3 !text-xs"><b>Pengingat Laporan Kegiatan Tahunan.</b> Lengkapi dan kirim laporan tahun {d.laporan.pengingat.tahun} paling lambat 10 Januari {Number(d.laporan.pengingat.tahun) + 1} ({d.laporan.pengingat.sisa_hari > 0 ? `${d.laporan.pengingat.sisa_hari} hari lagi` : d.laporan.pengingat.sisa_hari === 0 ? 'hari ini batas akhir' : 'batas akhir sudah lewat'}).</div>}
                   {d.laporan.tahun_lalu_belum && <p className="mt-2 flex items-center gap-1 text-xs text-bad"><AlertTriangle size={13} /> Laporan tahun {d.laporan.tahun_lalu_belum} belum dikirim.</p>}
+                  <a className="btn-o mt-4 inline-flex !py-1 !text-xs" href={TEMPLATE_LAP} download><Download size={14} /> Unduh template Laporan Kegiatan Tahunan (.docx)</a>
                   <Link className="btn-p mt-4" to="/portal/laporan">Kelola laporan <ArrowRight size={15} /></Link>
                 </Panel>
               </div>

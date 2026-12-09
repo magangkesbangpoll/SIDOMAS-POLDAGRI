@@ -16,13 +16,13 @@ export const TRACK_LABELS = {
   nama_ormas: 'Nama ormas', kategori_nama: 'Kategori', bentuk: 'Bentuk ormas', bidang_kegiatan: 'Bidang kegiatan',
   kemantren: 'Kemantren', nama_ketua: 'Nama ketua', sekretaris: 'Sekretaris', bendahara: 'Bendahara',
   nomor_whatsapp_ketua: 'Telepon ketua', telepon_ormas: 'Telepon ormas', email_ormas: 'Email ormas', alamat: 'Alamat kantor',
-  legal_status: 'Legal Standing', legal_jenis: 'Jenis legalitas', nomor_sk: 'Nomor SK', legal_tahun: 'Tahun legalitas', legal_berlaku_sd: 'Legal berlaku s/d',
+  legal_status: 'Salinan Badan Hukum / Legal Standing', legal_jenis: 'Jenis legalitas', nomor_sk: 'Nomor SK', legal_tahun: 'Tahun legalitas', legal_berlaku_sd: 'Legal berlaku s/d',
   anggota_total: 'Total anggota', anggota_perempuan: 'Anggota perempuan', anggota_lansia: 'Anggota lansia', anggota_disabilitas: 'Anggota disabilitas',
   link_dokumentasi: 'Link dokumentasi', link_instagram: 'Instagram', link_youtube: 'YouTube', link_tiktok: 'TikTok', cp_bagian: 'Isian Company Profile',
 };
 export const DOK_LABELS = {
   sk_pengurusan: 'SK Pengurusan', surat_domisili: 'Surat Keterangan Domisili', program_kerja: 'Program Kerja',
-  badan_hukum: 'Salinan Badan Hukum', skto: 'SKTO', adart: 'AD/ART', company_profile: 'Company Profile', dokumentasi: 'Dokumentasi Kegiatan',
+  badan_hukum: 'Salinan Badan Hukum', legal: 'Salinan Badan Hukum / Legal Standing', skto: 'SKTO', adart: 'AD/ART', company_profile: 'Company Profile', dokumentasi: 'Dokumentasi Kegiatan',
 };
 const labelItem = (key) => key === 'logo' ? 'Logo / foto profil' : key.startsWith('dok:') ? (DOK_LABELS[key.slice(4)] || key.slice(4)) : (TRACK_LABELS[key] || key);
 

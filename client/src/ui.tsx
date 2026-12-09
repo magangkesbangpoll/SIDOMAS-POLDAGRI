@@ -1,6 +1,6 @@
 import React, { createContext, useCallback, useContext, useEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
-import { CheckCircle2, ChevronLeft, ChevronRight, CloudUpload, ExternalLink, FileText, Inbox, Loader2, TriangleAlert, X, XCircle } from 'lucide-react';
+import { CheckCircle2, ChevronLeft, ChevronRight, CloudUpload, Download, ExternalLink, FileText, Inbox, Loader2, TriangleAlert, X, XCircle } from 'lucide-react';
 import { api } from './api';
 import { onLive } from './live';
 
@@ -182,8 +182,15 @@ export function Confirm({ title, text, onYes, onNo, danger }: { title: string; t
 export const qs = (o: Record<string, any>) => new URLSearchParams(Object.entries(o).filter(([, v]) => v !== '' && v != null) as any).toString();
 
 export const DOC_TYPES: [string, string][] = [['sk_pengurusan', 'SK Pengurusan'], ['surat_domisili', 'Surat Keterangan Domisili'], ['program_kerja', 'Program Kerja'], ['badan_hukum', 'Salinan Badan Hukum'], ['skto', 'SKTO']];
+// Tiga dokumen utama yang wajib diunggah setiap ormas.
+export const DOK_UTAMA: [string, string][] = [['sk_pengurusan', 'SK Pengurusan'], ['surat_domisili', 'Surat Keterangan Domisili'], ['program_kerja', 'Program Kerja']];
+// Template dokumen yang bisa diunduh ormas.
+export const TEMPLATE_CP = '/templates/Template-Company-Profile-SIDOMAS.pptx';
+export const TEMPLATE_LAP = '/templates/Template-Laporan-Kegiatan-Tahunan-SIDOMAS.docx';
+// Nama resmi dokumen: "Legal Standing" tetap dicantumkan agar ormas mengenali istilah lama.
+export const LEGAL_NAME = 'Salinan Badan Hukum / Legal Standing';
 // Legal Standing bukan salah satu dari lima PDF pendaftaran: wajib diunggah hanya setelah status kepemilikan "ya".
-export const LEGAL_DOC: [string, string] = ['legal', 'Legal Standing'];
+export const LEGAL_DOC: [string, string] = ['legal', LEGAL_NAME];
 export const KEMANTREN = ['Danurejan', 'Gedongtengen', 'Gondokusuman', 'Gondomanan', 'Jetis', 'Kotagede', 'Kraton', 'Mantrijeron', 'Mergangsan', 'Ngampilan', 'Pakualaman', 'Tegalrejo', 'Umbulharjo', 'Wirobrajan'];
 
 // ---------- Tambahan: status validasi, dokumentasi, masa berlaku, Instagram ----------
@@ -217,13 +224,13 @@ export function ExpBadge({ e, full = false }: { e?: Exp; full?: boolean }) {
 
 // Input "Berlaku s/d": pilih tanggal (tanggal, bulan, tahun). Isian teks lama tetap tampil sampai diganti.
 const ISO = /^\d{4}-\d{2}-\d{2}$/;
-export function BerlakuInput({ id, label, value, onChange, span = false, bisaUbah = () => true, status = null }: { id: string; label: string; value: string; onChange: (v: string) => void; span?: boolean; bisaUbah?: (k: string) => boolean; status?: any }) {
+export function BerlakuInput({ id, label, value, onChange, span = false, bisaUbah = () => true, status = null, labelClass = '' }: { id: string; label: string; value: string; onChange: (v: string) => void; span?: boolean; bisaUbah?: (k: string) => boolean; status?: any; labelClass?: string }) {
   // Selalu memakai tanggal. Nilai lama ("Seumur hidup" / teks bebas) tetap bisa dibaca dan diganti,
   // tetapi tidak ada lagi opsi "tanpa batas waktu" di formulir mana pun.
   const legacy = !!value && !ISO.test(value);
   return (
     <div className={span ? 'md:col-span-2' : ''}>
-      <label className="lbl" htmlFor={id}>{label}{status}</label>
+      <label className={`lbl ${labelClass}`} htmlFor={id}>{label}{status}</label>
       {legacy ? (
         <div><input id={id} className="inp" value={value} disabled={!bisaUbah(id)} onChange={(e) => onChange(e.target.value)} />
           <p className="mt-1 text-xs text-warn">Nilai lama tanpa tanggal. {bisaUbah(id) && <button type="button" className="font-semibold underline" onClick={() => onChange('')}>Ganti dengan tanggal</button>} agar pengingat kedaluwarsa akurat.</p></div>
@@ -268,41 +275,52 @@ export function LinkInputs({ f, set, ringkas = false, padat = false, bisaUbah = 
 }
 
 // ---------- Company Profile: panduan isi + status kelengkapan ----------
-export const CP_PARTS: [string, string][] = [['deskripsi', 'Deskripsi singkat ormas'], ['visi', 'Visi'], ['misi', 'Misi'], ['legal', 'Legal Standing'], ['bidang', 'Cakupan kegiatan / bidang'], ['dana', 'Sumber dana'], ['anggota', 'Profil anggota (kelompok perempuan, lansia, dan disabilitas)'], ['pengurus', 'Susunan pengurus'], ['program', 'Program kegiatan']];
+// Dua bagian terakhir wajib berisi foto asli: foto kegiatan/ormas dan foto struktur
+// yang menampilkan orang, bukan sekadar bagan berisi teks.
+export const CP_PARTS: [string, string][] = [['deskripsi', 'Deskripsi singkat ormas'], ['visi', 'Visi'], ['misi', 'Misi'], ['legal', LEGAL_NAME], ['bidang', 'Cakupan kegiatan / bidang'], ['dana', 'Sumber dana'], ['anggota', 'Profil anggota (kelompok perempuan, lansia, dan disabilitas)'], ['pengurus', 'Susunan pengurus'], ['program', 'Program kegiatan'], ['struktur', 'Foto struktur lembaga (wajib menampilkan foto orang)'], ['foto', 'Foto pendukung kegiatan / ormas']];
 export function CompanyProfileGuide({ compact = false }: { compact?: boolean }) {
   return (
     <div className="note-info md:col-span-2">
       <p className="font-semibold">Panduan pengisian Company Profile</p>
       <p className="mt-0.5 text-xs">Company Profile (PDF / PPT / PPTX) wajib memuat bagian berikut:</p>
       <ol className="mt-1 grid list-decimal gap-x-6 gap-y-0.5 pl-5 text-xs sm:grid-cols-2">{CP_PARTS.map(([k, l]) => <li key={k}>{l}</li>)}</ol>
+      <p className="mt-2 text-xs font-semibold text-warn">Wajib ada foto pendukung (kegiatan/ormas) dan foto struktur lembaga yang benar-benar menampilkan foto orang — bukan hanya bagan atau kotak berisi nama.</p>
       {!compact && <p className="mt-2 text-xs">Company Profile tampil terbuka untuk umum di katalog (tanpa username dan password). Ormas dapat memperbarui Company Profile kapan saja lewat halaman ormas setelah login. Pembaruan diperiksa admin lebih dulu sebelum tampil di katalog.</p>}
     </div>
   );
 }
-export function CpChecklist({ value, onChange, ringkas = false, bisaUbah = () => true, statusOf = () => null }: { value: string; onChange: (v: string) => void; ringkas?: boolean; bisaUbah?: (k: string) => boolean; statusOf?: (k: string) => any }) {
-  const sel = new Set(String(value || '').split(',').filter(Boolean));
-  const toggle = (k: string) => { const n = new Set(sel); if (n.has(k)) n.delete(k); else n.add(k); onChange(CP_PARTS.map(([x]) => x).filter((x) => n.has(x)).join(',')); };
+// Template wajib diletakkan tepat di bawah kolom unggah Company Profile.
+// Tidak ada checklist manual: kelengkapan dinilai dari berkas yang benar-benar diunggah.
+export function TemplateWajib({ ringkas = false }: { ringkas?: boolean }) {
+  const rows: [string, string, string][] = [
+    ['Company Profile', 'Template-Company-Profile-SIDOMAS.pptx', TEMPLATE_CP],
+    ['Laporan Kegiatan Tahunan', 'Template-Laporan-Kegiatan-Tahunan-SIDOMAS.docx', TEMPLATE_LAP],
+  ];
   return (
-    <fieldset className="panel md:col-span-2">
-      <legend className="px-1 text-sm font-semibold">Bagian yang sudah ada di Company Profile Anda{!ringkas && <span className="chip ml-1 !text-[10px] uppercase text-muted">Opsional</span>}{statusOf('cp_bagian')}</legend>
-      <div className="grid gap-1 sm:grid-cols-2 md:grid-cols-3">{CP_PARTS.map(([k, l]) => <label key={k} className="flex items-center gap-2 text-sm"><input type="checkbox" checked={sel.has(k)} disabled={!bisaUbah('cp_bagian')} onChange={() => toggle(k)} />{l}</label>)}</div>
-      <p className="mt-1 text-xs text-muted">Centang bagian yang sudah dimuat di berkas Company Profile. Centang ini menentukan status kelengkapan.{ringkas && ' Boleh dikosongkan.'}</p>
-    </fieldset>
-  );
-}
-export function cpStatus(cpBagian: string, hasFile: boolean) {
-  const sel = new Set(String(cpBagian || '').split(',').filter(Boolean));
-  const missing = CP_PARTS.filter(([k]) => !sel.has(k)).map(([, l]) => l);
-  return { done: CP_PARTS.length - missing.length, total: CP_PARTS.length, missing, hasFile, lengkap: hasFile && !missing.length };
-}
-export function CpStatus({ cpBagian, hasFile }: { cpBagian: string; hasFile: boolean }) {
-  const s = cpStatus(cpBagian, hasFile);
-  return (
-    <div className="text-xs">
-      <span className={`chip chip-dot ${s.lengkap ? 'text-ok' : s.hasFile ? 'text-warn' : 'text-bad'}`}>{!s.hasFile ? 'Belum diunggah' : s.lengkap ? `Lengkap (${s.done}/${s.total} bagian)` : `Belum lengkap (${s.done}/${s.total} bagian)`}</span>
-      {s.hasFile && s.missing.length > 0 && <p className="mt-1 text-warn">Belum diisi: {s.missing.join(', ')}</p>}
+    <div className="note-info md:col-span-2">
+      <div className="flex flex-wrap items-center gap-2">
+        <p className="font-semibold">Template dokumen</p>
+        <span className="chip chip-dot text-warn !text-[10px] uppercase">WAJIB DI DOWNLOAD</span>
+      </div>
+      <p className="mt-0.5 text-xs">TEMPLATE WAJIB di download untuk memenuhi company profile dan laporan kegiatan tahunan.</p>
+      <div className="mt-2 overflow-x-auto rounded-xl border border-line bg-surface">
+        <table className="tbl tbl-dense">
+          <thead><tr><th className="th">Template</th><th className="th">Berkas</th><th className="th col-act">Unduh</th></tr></thead>
+          <tbody>{rows.map(([nama, file, href]) => (
+            <tr key={href}>
+              <td data-label="Template" className="td">{nama}</td>
+              <td data-label="Berkas" className="td text-xs text-muted [overflow-wrap:anywhere]">{file}</td>
+              <td data-label="Unduh" className="td"><a className="btn-o !py-1 !text-xs" href={href} download><Download size={13} /> Unduh</a></td>
+            </tr>
+          ))}</tbody>
+        </table>
+      </div>
+      {!ringkas && <p className="mt-1 text-[11px] text-muted">Unduh template, isi sesuai petunjuk, lalu unggah kembali sebagai PDF / PPT / PPTX pada kolom Company Profile di atas.</p>}
     </div>
   );
+}
+export function CpStatus({ hasFile }: { cpBagian?: string; hasFile: boolean }) {
+  return <span className={`chip chip-dot ${hasFile ? 'text-ok' : 'text-bad'}`}>{hasFile ? 'Sudah diunggah' : 'Belum diunggah'}</span>;
 }
 
 // ---------- Batch 4: status kepemilikan Legal Standing ----------
@@ -314,28 +332,33 @@ export function LegalBadge({ status }: { status?: string }) {
   return <span className={`chip chip-dot ${v === 'ya' ? 'text-ok' : v === 'tidak' ? 'text-warn' : 'text-muted'}`}>{legalLabel(v)}</span>;
 }
 // Satu blok form untuk pendaftaran, portal ormas, dan admin. Field dokumen hanya tampil/masuk FormData saat "ya".
-export function LegalStatusFields({ f, set, padat = false, bisaUbah = () => true, statusOf = () => null }: { f: any; set: (k: string, v: any) => void; padat?: boolean; bisaUbah?: (k: string) => boolean; statusOf?: (k: string) => any }) {
+export function LegalStatusFields({ f, set, bisaUbah = () => true, statusOf = () => null }: { f: any; set: (k: string, v: any) => void; padat?: boolean; bisaUbah?: (k: string) => boolean; statusOf?: (k: string) => any }) {
   const s = String(f.legal_status ?? '').trim().toLowerCase();
   // Form dikosongkan saat "Tidak memiliki" (Batch 4), tetapi server menyimpan data lama
   // supaya status bisa dikembalikan ke "Sudah Memiliki" tanpa unggah ulang.
   const choose = (v: string) => { set('legal_status', v); if (v !== 'ya') LEGAL_DOC_KEYS.forEach((k) => set(k, '')); };
   return (
-    <>
-      <div className={padat ? 'col-span-full' : 'md:col-span-2'}>
-        <label className="lbl" htmlFor="legal_status">Apakah sudah memiliki Legal Standing?{statusOf('legal_status')}</label>
+    <div className="col-span-full grid gap-3">
+      <div>
+        <label className="lbl" htmlFor="legal_status">Apakah sudah memiliki {LEGAL_NAME}?{statusOf('legal_status')}</label>
         <select id="legal_status" className="inp" required value={s} disabled={!bisaUbah('legal_status')} onChange={(e) => choose(e.target.value)}>
           {LEGAL_STATUS.map(([v, l]) => <option key={v} value={v}>{l}</option>)}
         </select>
-        {s === 'tidak' && <p className="note-warn mt-2 !text-xs"><b>Anda Tidak Bisa Mengisi Karena Tidak Memiliki Legal Standing.</b> Status ini tetap tersimpan di database dan dapat dilihat admin. Field dokumen disembunyikan; data lama tidak dihapus, tetapi status <b>Belum Memiliki</b> belum dihitung lengkap pada persentase profil.</p>}
-        {s === '' && <p className="note-info mt-2 !text-xs">Pilih <b>Ya</b> jika ormas memiliki Legal Standing, atau <b>Tidak memiliki</b> jika memang belum memilikinya. Jawaban tetap tersimpan walau field dokumen tidak diisi.</p>}
+        {s === 'tidak' && <p className="note-warn mt-2 !text-xs"><b>Anda Tidak Bisa Mengisi Karena Tidak Memiliki {LEGAL_NAME}.</b> Status ini tetap tersimpan di database dan dapat dilihat admin. Field dokumen disembunyikan; data lama tidak dihapus, tetapi status <b>Belum Memiliki</b> belum dihitung lengkap pada persentase profil.</p>}
+        {s === '' && <p className="note-info mt-2 !text-xs">Pilih <b>Ya</b> jika ormas memiliki {LEGAL_NAME}, atau <b>Tidak memiliki</b> jika memang belum memilikinya. Jawaban tetap tersimpan walau field dokumen tidak diisi.</p>}
       </div>
-      {s === 'ya' && <>
-        <div><label className="lbl" htmlFor="legal_jenis">Jenis Legal Standing{statusOf('legal_jenis')}</label><input id="legal_jenis" className="inp" maxLength={100} placeholder="Mis. Akta Notaris / SK Kemenkumham" value={f.legal_jenis ?? ''} disabled={!bisaUbah('legal_jenis')} onChange={(e) => set('legal_jenis', e.target.value)} /></div>
-        <div><label className="lbl" htmlFor="nomor_sk">Nomor Legal Standing{statusOf('nomor_sk')}</label><input id="nomor_sk" className="inp" maxLength={100} placeholder="Nomor dokumen / SK" value={f.nomor_sk ?? ''} disabled={!bisaUbah('nomor_sk')} onChange={(e) => set('nomor_sk', e.target.value)} /></div>
-        <div><label className="lbl" htmlFor="legal_tahun">Tahun{statusOf('legal_tahun')}</label><input id="legal_tahun" className="inp" inputMode="numeric" maxLength={4} placeholder="2021" value={f.legal_tahun ?? ''} disabled={!bisaUbah('legal_tahun')} onChange={(e) => set('legal_tahun', e.target.value.replace(/\D/g, '').slice(0, 4))} /></div>
-        <BerlakuInput id="legal_berlaku_sd" label="Berlaku Sampai" value={f.legal_berlaku_sd ?? ''} onChange={(v) => set('legal_berlaku_sd', v)} bisaUbah={bisaUbah} status={statusOf('legal_berlaku_sd')} />
-      </>}
-    </>
+      {s === 'ya' && (
+        // Grid ini mengatur sendiri keempat isian agar label panjang tidak membuat
+        // kotak isian turun-naik. Label diberi tinggi minimum dan sel disejajarkan
+        // di bawah, sehingga semua input duduk pada garis yang sama.
+        <div className="grid items-end gap-3 sm:grid-cols-2 lg:grid-cols-4">
+          <div className="flex min-w-0 flex-col"><label className="lbl min-h-[2.75rem]" htmlFor="legal_jenis">Jenis {LEGAL_NAME}{statusOf('legal_jenis')}</label><input id="legal_jenis" className="inp" maxLength={100} placeholder="Mis. Akta Notaris / SK Kemenkumham" value={f.legal_jenis ?? ''} disabled={!bisaUbah('legal_jenis')} onChange={(e) => set('legal_jenis', e.target.value)} /></div>
+          <div className="flex min-w-0 flex-col"><label className="lbl min-h-[2.75rem]" htmlFor="nomor_sk">Nomor {LEGAL_NAME}{statusOf('nomor_sk')}</label><input id="nomor_sk" className="inp" maxLength={100} placeholder="Nomor dokumen / SK" value={f.nomor_sk ?? ''} disabled={!bisaUbah('nomor_sk')} onChange={(e) => set('nomor_sk', e.target.value)} /></div>
+          <div className="flex min-w-0 flex-col"><label className="lbl min-h-[2.75rem]" htmlFor="legal_tahun">Tahun{statusOf('legal_tahun')}</label><input id="legal_tahun" className="inp" inputMode="numeric" maxLength={4} placeholder="2021" value={f.legal_tahun ?? ''} disabled={!bisaUbah('legal_tahun')} onChange={(e) => set('legal_tahun', e.target.value.replace(/\D/g, '').slice(0, 4))} /></div>
+          <div className="flex min-w-0 flex-col"><BerlakuInput id="legal_berlaku_sd" label="Berlaku Sampai" labelClass="min-h-[2.75rem]" value={f.legal_berlaku_sd ?? ''} onChange={(v) => set('legal_berlaku_sd', v)} bisaUbah={bisaUbah} status={statusOf('legal_berlaku_sd')} /></div>
+        </div>
+      )}
+    </div>
   );
 }
 
@@ -361,7 +384,7 @@ export function LegalDocField({ dokumen, selected, onPick, onRemove, maxMb, read
   const tone = status === 'Terverifikasi' ? 'text-ok' : status === 'Perlu Perbaikan' ? 'text-bad' : status === 'Menunggu Verifikasi' ? 'text-warn' : 'text-muted';
   return (
     <div className="drop md:col-span-2">
-      <label className="lbl" htmlFor="f_legal">File PDF Legal Standing</label>
+      <label className="lbl" htmlFor="f_legal">File PDF Salinan Badan Hukum / Legal Standing</label>
       <input id="f_legal" type="file" accept="application/pdf" className="w-full text-xs" disabled={!bisaGanti}
         onChange={(e) => { const x = e.target.files?.[0]; e.target.value = ''; if (!x || !bisaGanti) return; if (!docTypeOk(LEGAL_DOC[0], x)) return; if (x.size > maxMb * 1048576) return; onPick(x); }} />
       <p className="mt-1 text-xs text-muted">
@@ -371,7 +394,7 @@ export function LegalDocField({ dokumen, selected, onPick, onRemove, maxMb, read
       </p>
       {dokumen?.status_verifikasi === 'perlu_perbaikan' && (dokumen.catatan_verifikasi || dokumen.catatan) && <p className="note-bad mt-1 !text-xs"><b>Perlu perbaikan:</b> {dokumen.catatan_verifikasi || dokumen.catatan}</p>}
       {dokumen?.id && readUrl && <button type="button" className="txt-link mt-1 text-xs" onClick={() => setView((v) => !v)}><ExternalLink size={12} className="mr-1 inline" />{view ? 'Tutup PDF' : 'Lihat PDF tersimpan'}</button>}
-      {view && dokumen?.id && readUrl && <iframe title="Legal Standing" src={readUrl(dokumen.id)} className="mt-2 h-[50vh] w-full rounded-xl border border-line bg-white" />}
+      {view && dokumen?.id && readUrl && <iframe title={LEGAL_NAME} src={readUrl(dokumen.id)} className="mt-2 h-[50vh] w-full rounded-xl border border-line bg-white" />}
       <p className="mt-1 flex items-center gap-1 text-[11px] text-muted"><FileText size={12} /> PDF maks. {maxMb} MB. Unggahan admin juga menunggu verifikasi sebelum tampil sebagai <b>Terverifikasi</b>.</p>
     </div>
   );

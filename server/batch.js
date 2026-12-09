@@ -34,8 +34,11 @@ export const DOK_VERIF_LABEL = {
   menunggu_ulang: 'Menunggu Verifikasi Ulang',
   belum_diunggah: 'Belum Diunggah',
 };
-const DOK_VERIF_URUTAN = ['sk_pengurusan', 'surat_domisili', 'program_kerja', 'badan_hukum', 'skto'];
-const DOK_VERIF_NAMA = { sk_pengurusan: 'SK Pengurusan', surat_domisili: 'Surat Keterangan Domisili', program_kerja: 'Program Kerja', badan_hukum: 'Salinan Badan Hukum', skto: 'SKTO', legal: 'Legal Standing' };
+// Salinan Badan Hukum tidak lagi dokumen inti terpisah: ia menjadi PDF Legal Standing
+// (disertakan hanya ketika status kepemilikan "ya").
+const DOK_VERIF_URUTAN = ['sk_pengurusan', 'surat_domisili', 'program_kerja', 'skto'];
+const DOK_VERIF_NAMA = { sk_pengurusan: 'SK Pengurusan', surat_domisili: 'Surat Keterangan Domisili', program_kerja: 'Program Kerja', badan_hukum: 'Salinan Badan Hukum', skto: 'SKTO', legal: 'Salinan Badan Hukum / Legal Standing' };
+const LEGAL_NAME = DOK_VERIF_NAMA[LEGAL_DOC];
 const statusSatuDok = (d) => {
   if (!d) return 'belum_diunggah';
   if (d.status_verifikasi === 'perlu_perbaikan') return 'perlu_perbaikan';
@@ -51,10 +54,15 @@ export function verifikasiDokumenOf(ormasId, legalStatus = null) {
     from dokumen_ormas where ormas_id=? and jenis_dokumen is not null order by id`).all(ormasId);
   const terakhir = new Map();
   for (const d of rows) terakhir.set(d.jenis_dokumen, d); // unggahan terakhir yang menentukan status
+  // Data lama menyimpan dokumen legal sebagai 'badan_hukum'. Bila jenis baru 'legal' belum ada,
+  // pakai unggahan lama agar status tidak salah menjadi "Belum diunggah".
+  const legalDok = terakhir.get(LEGAL_DOC) || terakhir.get('badan_hukum') || null;
   const jenis = [...DOK_VERIF_URUTAN];
-  if (legalStatus === 'ya') jenis.push(LEGAL_DOC);
+  // Tampilkan baris legal bila status "ya" ATAU sudah ada berkas legal lama, supaya
+  // unggahan lama tidak tersembunyi hanya karena status kepemilikan belum diselaraskan.
+  if (legalStatus === 'ya' || legalDok) jenis.push(LEGAL_DOC);
   const items = jenis.map((j) => {
-    const d = terakhir.get(j) || null, kode = statusSatuDok(d);
+    const d = (j === LEGAL_DOC ? legalDok : terakhir.get(j)) || null, kode = statusSatuDok(d);
     return {
       kode: j, nama: DOK_VERIF_NAMA[j] || j, status_verifikasi: kode, label: DOK_VERIF_LABEL[kode],
       dokumen_id: d?.id || null, nama_file: d?.nama_file || null, uploaded_at: d?.uploaded_at || null,
@@ -116,8 +124,11 @@ export const statusVerifikasiOrmas = (ormasId, legalStatus = null) => verifikasi
 export function legalDokOf(ormasId) {
   // Yang tampil adalah unggahan TERAKHIR. Unggahan ormas menunggu verifikasi,
   // sedangkan unggahan admin langsung terverifikasi sehingga tidak bisa ditutup oleh berkas lama.
-  return db.prepare(`select id,nama_file,ukuran_file,uploaded_at,pending,status_verifikasi,catatan_verifikasi,verifikasi_at
-    from dokumen_ormas where ormas_id=? and jenis_dokumen=? order by id desc limit 1`).get(ormasId, LEGAL_DOC) || null;
+  const ambil = (jenis) => db.prepare(`select id,nama_file,ukuran_file,uploaded_at,pending,status_verifikasi,catatan_verifikasi,verifikasi_at
+    from dokumen_ormas where ormas_id=? and jenis_dokumen=? order by id desc limit 1`).get(ormasId, jenis) || null;
+  // Kompatibilitas: sebelum label baru, berkas legal diunggah sebagai 'badan_hukum'.
+  // Bila jenis baru belum ada, pakai unggahan lama agar status tidak salah "Belum diunggah".
+  return ambil(LEGAL_DOC) || ambil('badan_hukum');
 }
 // Status kepemilikan (ya/tidak) TIDAK sama dengan status dokumen/verifikasi.
 export function statusLegal(ormasId, kepemilikan) {
@@ -151,9 +162,9 @@ export function legalStats() {
   const n = (s) => r.find((x) => x.s === s)?.c || 0;
   const ya = n('ya'), tidak = n('tidak'), belum = n('');
   const dok = db.prepare(`select o.id,coalesce(o.legal_status,'') legal_status,
-      (select status_verifikasi from dokumen_ormas d where d.ormas_id=o.id and d.jenis_dokumen=? order by d.id desc limit 1) status_verifikasi,
-      (select pending from dokumen_ormas d where d.ormas_id=o.id and d.jenis_dokumen=? order by d.id desc limit 1) pending_terakhir,
-      (select count(*) from dokumen_ormas d where d.ormas_id=o.id and d.jenis_dokumen=?) jumlah
+      (select status_verifikasi from dokumen_ormas d where d.ormas_id=o.id and d.jenis_dokumen in (?, 'badan_hukum') order by d.id desc limit 1) status_verifikasi,
+      (select pending from dokumen_ormas d where d.ormas_id=o.id and d.jenis_dokumen in (?, 'badan_hukum') order by d.id desc limit 1) pending_terakhir,
+      (select count(*) from dokumen_ormas d where d.ormas_id=o.id and d.jenis_dokumen in (?, 'badan_hukum')) jumlah
     from ormas o where coalesce(o.legal_status,'')='ya'`).all(LEGAL_DOC, LEGAL_DOC, LEGAL_DOC);
   const selesai = (x) => x.status_verifikasi === 'terverifikasi' && x.pending_terakhir === 0;
   const menunggu = (x) => x.status_verifikasi === 'menunggu' || x.status_verifikasi == null && x.pending_terakhir === 1;
@@ -166,12 +177,12 @@ export function legalStats() {
       terverifikasi: dok.filter(selesai).length,
     },
     items: db.prepare(`select o.id,o.kode_ormas,o.nama_ormas,coalesce(o.legal_status,'') legal_status,
-        (select status_verifikasi from dokumen_ormas d where d.ormas_id=o.id and d.jenis_dokumen=? order by d.id desc limit 1) status_verifikasi,
-        (select pending from dokumen_ormas d where d.ormas_id=o.id and d.jenis_dokumen=? order by d.id desc limit 1) pending_terakhir
+        (select status_verifikasi from dokumen_ormas d where d.ormas_id=o.id and d.jenis_dokumen in ('legal','badan_hukum') order by case when d.jenis_dokumen='legal' then 0 else 1 end, d.id desc limit 1) status_verifikasi,
+        (select pending from dokumen_ormas d where d.ormas_id=o.id and d.jenis_dokumen in ('legal','badan_hukum') order by case when d.jenis_dokumen='legal' then 0 else 1 end, d.id desc limit 1) pending_terakhir
       from ormas o where coalesce(o.legal_status,'')!='ya' or not exists (
-        select 1 from dokumen_ormas d where d.ormas_id=o.id and d.jenis_dokumen=? and d.pending=0 and d.status_verifikasi='terverifikasi'
-          and d.id=(select max(x.id) from dokumen_ormas x where x.ormas_id=o.id and x.jenis_dokumen=?)
-      ) order by (coalesce(o.legal_status,'')='tidak') desc, o.id limit 8`).all(LEGAL_DOC, LEGAL_DOC, LEGAL_DOC, LEGAL_DOC),
+        select 1 from dokumen_ormas d where d.ormas_id=o.id and d.jenis_dokumen in ('legal','badan_hukum') and d.pending=0 and d.status_verifikasi='terverifikasi'
+          and d.id=(select id from dokumen_ormas x where x.ormas_id=o.id and x.jenis_dokumen in ('legal','badan_hukum') order by case when x.jenis_dokumen='legal' then 0 else 1 end, x.id desc limit 1)
+      ) order by (coalesce(o.legal_status,'')='tidak') desc, o.id limit 8`).all(),
   };
 }
 
@@ -186,16 +197,25 @@ export const maskPhone = (raw) => {
 
 // ---------- Batch 6: notifikasi ormas ----------
 export const KATEGORI_NOTIF = ['Information', 'Warning', 'Required Action'];
-export function notifOrmas(ormasId, { kategori = 'Information', jenis = 'info', judul, pesan, kunci = null }) {
+export function notifOrmas(ormasId, { kategori = 'Information', jenis = 'info', judul, pesan, kunci = null, perbarui = false }) {
   try {
     const k = KATEGORI_NOTIF.includes(kategori) ? kategori : 'Information';
-    db.prepare('insert or ignore into notifikasi_ormas(ormas_id,kategori,jenis,judul,pesan,kunci,dibaca,created_at) values(?,?,?,?,?,?,0,?)').run(ormasId, k, jenis, judul, pesan, kunci, now());
+    if (perbarui && kunci) {
+      // Pengingat berulang (mis. hitung mundur laporan) memperbarui isi notifikasi yang sama
+      // tanpa menghapus status "sudah dibaca" milik ormas.
+      db.prepare(`insert into notifikasi_ormas(ormas_id,kategori,jenis,judul,pesan,kunci,dibaca,created_at) values(?,?,?,?,?,?,0,?)
+        on conflict(ormas_id,kunci) do update set kategori=excluded.kategori,jenis=excluded.jenis,judul=excluded.judul,pesan=excluded.pesan`)
+        .run(ormasId, k, jenis, judul, pesan, kunci, now());
+    } else {
+      db.prepare('insert or ignore into notifikasi_ormas(ormas_id,kategori,jenis,judul,pesan,kunci,dibaca,created_at) values(?,?,?,?,?,?,0,?)').run(ormasId, k, jenis, judul, pesan, kunci, now());
+    }
     return true;
   } catch (e) { console.error('Gagal membuat notifikasi ormas:', e.message); return false; }
 }
 
-// ---------- Batch 8: pengingat laporan tahunan (1-31 Desember) ----------
+// ---------- Batch 8: pengingat laporan tahunan (1 Desember - 10 Januari tahun berikutnya) ----------
 export const LAP_LINK = '/portal/laporan';
+export const LAP_DEADLINE_HARI = 10; // batas akhir: 10 Januari tahun berikutnya
 const LAP_STATUS_LABEL = { belum: 'Belum dibuat', draft: 'Draf', revisi: 'Dikembalikan untuk revisi', dikirim: 'Menunggu Verifikasi', selesai: 'Selesai' };
 export const labelLaporan = (s) => LAP_STATUS_LABEL[s] || 'Belum dibuat';
 export const butuhLaporan = (row) => !['dikirim', 'selesai'].includes(row?.status || 'belum');
@@ -208,50 +228,78 @@ export function kelengkapanLaporan(row) {
   return { status, label: labelLaporan(status), ada_pdf: adaPdf, terkirim, lengkap, total: 2, persen: Math.round((lengkap / 2) * 100) };
 }
 
-export function pesanPengingatLaporan(tahun, row) {
+// Periode pengingat: Desember (laporan tahun berjalan) s/d 10 Januari (laporan tahun sebelumnya).
+// Hasil null berarti di luar periode pengingat.
+export function periodePengingatLaporan() {
+  const today = todayJkt();
+  const y = +today.slice(0, 4), m = +today.slice(5, 7), d = +today.slice(8, 10);
+  let tahun = null;
+  if (m === 12) tahun = y;
+  else if (m === 1 && d <= LAP_DEADLINE_HARI) tahun = y - 1;
+  if (tahun == null) return null;
+  const deadline = `${tahun + 1}-01-${String(LAP_DEADLINE_HARI).padStart(2, '0')}`;
+  const sisa = Math.round((Date.UTC(tahun + 1, 0, LAP_DEADLINE_HARI) - Date.UTC(y, m - 1, d)) / 86400000);
+  const urgensi = Math.max(0, Math.min(100, Math.round(((40 - sisa) / 40) * 100)));
+  return { tahun, deadline, sisa_hari: sisa, urgensi, level: sisa <= 3 ? 'kritis' : sisa <= 7 ? 'mendesak' : sisa <= 30 ? 'waspada' : 'awal' };
+}
+
+export function pesanPengingatLaporan(tahun, row, sisa = null) {
   const k = kelengkapanLaporan(row);
-  return 'Pengingat Laporan Kegiatan Tahunan. Segera lengkapi dan kirim Laporan Kegiatan Tahunan untuk tahun berjalan sebelum pergantian tahun.\n\n'
+  const sisaTeks = sisa == null ? '' : sisa <= 0 ? 'Hari ini adalah batas akhir pengiriman.\n' : `Tersisa ${sisa} hari lagi menuju batas akhir.\n`;
+  return `Pengingat Laporan Kegiatan Tahunan. Lengkapi dan kirim Laporan Kegiatan Tahunan tahun ${tahun} selambat-lambatnya tanggal 10 Januari ${tahun + 1}.\n\n`
+    + `Batas akhir: 10 Januari ${tahun + 1}\n`
+    + sisaTeks
     + `Tahun laporan: ${tahun}\n`
     + `Status laporan: ${k.label}\n`
     + `Kelengkapan: ${k.persen}% (${k.lengkap}/${k.total} indikator: PDF ${k.ada_pdf ? 'sudah' : 'belum'} diunggah, ${k.terkirim ? 'sudah' : 'belum'} dikirim)\n`
     + `Halaman laporan: ${LAP_LINK}\n`
-    + `Peringatan: laporan tahun ${tahun} belum selesai. Segera unggah PDF dan kirim sebelum pergantian tahun.`;
+    + `Peringatan: laporan tahun ${tahun} belum selesai. Segera unggah PDF dan kirim sebelum batas akhir.`;
 }
 
 export function pengingatLaporanAktif(ormas, tahun, row) {
-  if (+todayJkt().slice(5, 7) !== 12 || !butuhLaporan(row)) return null;
+  const p = periodePengingatLaporan();
+  if (!p || p.tahun !== +tahun || !butuhLaporan(row)) return null;
   const k = kelengkapanLaporan(row);
-  return { aktif: true, tahun, status: k.status, status_label: k.label, kelengkapan: k.persen, lengkap: k.lengkap, total: k.total, pesan: pesanPengingatLaporan(tahun, row), link: LAP_LINK };
+  return { aktif: true, tahun, status: k.status, status_label: k.label, kelengkapan: k.persen, lengkap: k.lengkap, total: k.total, deadline: p.deadline, sisa_hari: p.sisa_hari, urgensi: p.urgensi, level: p.level, pesan: pesanPengingatLaporan(tahun, row, p.sisa_hari), link: LAP_LINK };
 }
 
 // Pengingat otomatis untuk ormas: dokumen hampir/sudah kedaluwarsa, konfirmasi Legal Standing, Laporan Kegiatan Tahunan.
 export function cekPengingatOrmas() {
   try {
-    const th = tahunIni(), bln = +todayJkt().slice(5, 7);
+    const periode = periodePengingatLaporan();
     db.transaction(() => {
       for (const o of db.prepare('select * from ormas').all()) {
         const e = expiryInfo(o);
-        for (const [jenis, x] of [['SKTO', e.skto], ['Legal Standing', e.legal]]) {
+        for (const [kunci, label, x] of [['SKTO', 'SKTO', e.skto], ['Legal Standing', LEGAL_NAME, e.legal]]) {
           if (!x.tgl || x.hari > 30) continue;
           const lewat = x.hari < 0;
           notifOrmas(o.id, {
-            kategori: lewat ? 'Required Action' : 'Warning', jenis: 'kedaluwarsa', kunci: `exp:${jenis}:${x.tgl}:${lewat ? 'lewat' : '30'}`,
-            judul: `${jenis} ${lewat ? 'sudah kedaluwarsa' : 'segera berakhir'}`,
-            pesan: `${jenis} berlaku s/d ${tglIndo(x.tgl)} (${lewat ? `sudah lewat ${-x.hari} hari` : x.hari === 0 ? 'berakhir hari ini' : `${x.hari} hari lagi`}). Mohon perbarui lewat menu Data Ormas.`,
+            kategori: lewat ? 'Required Action' : 'Warning', jenis: 'kedaluwarsa', kunci: `exp:${kunci}:${x.tgl}:${lewat ? 'lewat' : '30'}`,
+            judul: `${label} ${lewat ? 'sudah kedaluwarsa' : 'segera berakhir'}`,
+            pesan: `${label} berlaku s/d ${tglIndo(x.tgl)} (${lewat ? `sudah lewat ${-x.hari} hari` : x.hari === 0 ? 'berakhir hari ini' : `${x.hari} hari lagi`}). Mohon perbarui lewat menu Data Ormas.`,
           });
         }
         const ls = o.legal_status || '';
-        if (ls === '') notifOrmas(o.id, { kategori: 'Required Action', jenis: 'legal', kunci: 'legal:konfirmasi', judul: 'Konfirmasi status Legal Standing', pesan: 'Mohon jawab pertanyaan "Apakah sudah memiliki Legal Standing?" pada menu Data Ormas.' });
-        else if (ls === 'tidak') notifOrmas(o.id, { kategori: 'Information', jenis: 'legal', kunci: 'legal:tidak', judul: 'Informasi Legal Standing', pesan: 'Ormas Anda tercatat belum memiliki Legal Standing, jadi Anda tidak perlu mengisi data dokumennya. Jika nanti sudah memilikinya, ubah statusnya di menu Data Ormas.' });
-        // Batch 8: pengingat laporan HANYA berlaku 1-31 Desember, untuk tahun berjalan yang belum selesai.
-        if (bln === 12) {
-          const lap = db.prepare('select status,dokumentasi_key from laporan_tahunan where ormas_id=? and tahun=?').get(o.id, th);
-          if (butuhLaporan(lap)) notifOrmas(o.id, {
-            kategori: 'Required Action', jenis: 'laporan',
-            kunci: `lap:${th}:des:${lap?.status || 'belum'}`,
-            judul: `Pengingat Laporan Kegiatan Tahunan ${th}`,
-            pesan: pesanPengingatLaporan(th, lap),
-          });
+        if (ls === '') notifOrmas(o.id, { kategori: 'Required Action', jenis: 'legal', kunci: 'legal:konfirmasi', judul: `Konfirmasi status ${LEGAL_NAME}`, pesan: `Mohon jawab pertanyaan "Apakah sudah memiliki ${LEGAL_NAME}?" pada menu Data Ormas.` });
+        else if (ls === 'tidak') notifOrmas(o.id, { kategori: 'Information', jenis: 'legal', kunci: 'legal:tidak', judul: `Informasi ${LEGAL_NAME}`, pesan: `Ormas Anda tercatat belum memiliki ${LEGAL_NAME}, jadi Anda tidak perlu mengisi data dokumennya. Jika nanti sudah memilikinya, ubah statusnya di menu Data Ormas.` });
+        // Batch 8: pengingat laporan aktif 1 Desember s/d 10 Januari tahun berikutnya,
+        // dengan hitung mundur dan warna yang makin mendesak di dashboard ormas.
+        if (periode) {
+          const lap = db.prepare('select status,dokumentasi_key from laporan_tahunan where ormas_id=? and tahun=?').get(o.id, periode.tahun);
+          if (butuhLaporan(lap)) {
+            // Hanya satu pengingat laporan per ormas per tahun. Saat tingkat urgensi berubah,
+            // pengingat lama dihapus agar yang baru tampil sebagai belum dibaca (naik perhatian).
+            const kunci = `lap:${periode.tahun}:${periode.level}`;
+            db.prepare("delete from notifikasi_ormas where ormas_id=? and jenis='laporan' and kunci like ? and kunci<>?")
+              .run(o.id, `lap:${periode.tahun}:%`, kunci);
+            notifOrmas(o.id, {
+              kategori: 'Required Action', jenis: 'laporan',
+              kunci,
+              judul: `Pengingat Laporan Kegiatan Tahunan ${periode.tahun}`,
+              pesan: pesanPengingatLaporan(periode.tahun, lap, periode.sisa_hari),
+              perbarui: true,
+            });
+          }
         }
       }
     })();
@@ -259,8 +307,8 @@ export function cekPengingatOrmas() {
 }
 
 // ---------- Batch 6: data dashboard ormas ----------
-const CP_LABEL = { deskripsi: 'Deskripsi singkat ormas', visi: 'Visi', misi: 'Misi', legal: 'Legal Standing', bidang: 'Cakupan kegiatan / bidang', dana: 'Sumber dana', anggota: 'Profil anggota', pengurus: 'Susunan pengurus', program: 'Program kegiatan' };
-const PDF_WAJIB = [['sk_pengurusan', 'SK Pengurusan'], ['surat_domisili', 'Surat Keterangan Domisili'], ['program_kerja', 'Program Kerja'], ['badan_hukum', 'Salinan Badan Hukum']];
+// Tiga dokumen inti yang wajib. Salinan Badan Hukum dipindahkan ke blok Legal Standing.
+const PDF_WAJIB = [['sk_pengurusan', 'SK Pengurusan'], ['surat_domisili', 'Surat Keterangan Domisili'], ['program_kerja', 'Program Kerja']];
 // Status per dokumen: Aktif | Akan Berakhir (<= 90 hari) | Segera Diperbarui (<= 30 hari) | Kedaluwarsa | Belum Memiliki Data
 const statusMasa = (e, adaData) => {
   if (e.status === 'kedaluwarsa') return 'Kedaluwarsa';
@@ -288,7 +336,7 @@ const perubahanAktifOf = (ormasId) => {
 };
 
 export function dashboardOf(o) {
-  const th = tahunIni(), bln = +todayJkt().slice(5, 7);
+  const th = tahunIni();
   const files = db.prepare('select id,jenis_dokumen,nama_file,uploaded_at,pending,status_verifikasi,catatan_verifikasi,perlu_verifikasi_ulang from dokumen_ormas where ormas_id=? and jenis_dokumen is not null order by pending, id').all(o.id);
   const has = (j) => files.find((d) => d.jenis_dokumen === j); // untuk tampilan:ikutsertakan berkas yang masih menunggu
   const e = expiryInfo(o), ls = o.legal_status || '';
@@ -343,14 +391,14 @@ export function dashboardOf(o) {
       : stLegal.kode === 'perlu_perbaikan' ? 'Perlu Perbaikan'
       : stLegal.kode === 'menunggu' ? 'Menunggu Verifikasi'
       : statusMasa(e.legal, true);
-    const ket = stLegal.kode === 'belum_diunggah' && ls === 'ya' ? 'Sudah memiliki Legal Standing, dokumen belum diunggah ke SIDOMAS'
-      : stLegal.kode === 'belum_diunggah' ? 'Status Legal Standing belum dikonfirmasi'
+    const ket = stLegal.kode === 'belum_diunggah' && ls === 'ya' ? `Sudah memiliki ${LEGAL_NAME}, dokumen belum diunggah ke SIDOMAS`
+      : stLegal.kode === 'belum_diunggah' ? `Status ${LEGAL_NAME} belum dikonfirmasi`
       : stLegal.kode === 'menunggu' ? 'Dokumen sudah diunggah, menunggu verifikasi admin'
       : stLegal.kode === 'perlu_perbaikan' ? `Perlu perbaikan: ${legalFile?.catatan_verifikasi || 'periksa kembali dokumen'}`
       : legalFile ? `Tersimpan${legalFile.uploaded_at ? ` · ${tglIndo(String(legalFile.uploaded_at).slice(0, 10))}` : ''}`
-      : 'Ormas belum memiliki Legal Standing (tidak wajib diisi)';
+      : `Ormas belum memiliki ${LEGAL_NAME} (tidak wajib diisi)`;
     dok.push({
-      kode: 'legal', nama: 'Legal Standing', tanggal_berlaku: o.legal_tahun ? `Tahun ${o.legal_tahun}` : null,
+      kode: 'legal', nama: LEGAL_NAME, tanggal_berlaku: o.legal_tahun ? `Tahun ${o.legal_tahun}` : null,
       tanggal_berakhir: stLegal.kode === 'terverifikasi' ? berakhir(e.legal, o.legal_berlaku_sd) : null,
       hari: stLegal.kode === 'terverifikasi' ? e.legal.hari ?? null : null,
       status: statusDok, keterangan: ket, verifikasi: stLegal.kode,
@@ -375,10 +423,12 @@ export function dashboardOf(o) {
   const wajib = dok.filter((d) => !d.opsional);
   const hitung = (s) => wajib.filter((d) => d.status === s).length;
 
-  const cpSel = new Set(String(o.cp_bagian || '').split(',').filter(Boolean));
-  const cpKurang = Object.keys(CP_LABEL).filter((k) => !cpSel.has(k)).map((k) => CP_LABEL[k]);
+  // Company Profile tidak lagi memakai checklist manual. Kelengkapan dihitung dari
+  // berkas yang benar-benar diunggah/disetujui admin, sehingga tidak ada bagian yang
+  // bisa "dicentang" tanpa bukti berkas.
   const cpFile = !!hasDisetujui('company_profile');
-  const cp = { ada_file: cpFile, terisi: Object.keys(CP_LABEL).length - cpKurang.length, total: Object.keys(CP_LABEL).length, kurang: cpKurang, status: !cpFile ? 'Belum diunggah' : cpKurang.length ? 'Belum lengkap' : 'Lengkap', link: '/portal/data#sec-company-profile' };
+  const cpPending = !cpFile && files.some((f) => f.jenis_dokumen === 'company_profile' && f.pending);
+  const cp = { ada_file: cpFile, terisi: cpFile ? 1 : 0, total: 1, kurang: cpFile ? [] : ['Company Profile'], status: cpFile ? 'Lengkap' : cpPending ? 'Menunggu Verifikasi' : 'Belum diunggah', link: '/portal/data#sec-company-profile' };
 
   const lap = db.prepare('select tahun,status,dikirim_at,catatan_admin,dokumentasi_key from laporan_tahunan where ormas_id=? order by tahun desc').all(o.id);
   const cur = lap.find((x) => x.tahun === th);
@@ -386,11 +436,14 @@ export function dashboardOf(o) {
   const lapSelesai = (x) => x.status === 'dikirim' || x.status === 'selesai';
   const lapLalu = th - 1 >= mulai && !lap.some((x) => x.tahun === th - 1 && lapSelesai(x));
   const kel = kelengkapanLaporan(cur);
+  // Pada 1-10 Januari, pengingat berlaku untuk laporan tahun sebelumnya yang belum selesai.
+  const periode = periodePengingatLaporan();
+  const lapPengingat = periode ? (periode.tahun === th ? cur : db.prepare('select status,dokumentasi_key from laporan_tahunan where ormas_id=? and tahun=?').get(o.id, periode.tahun)) : null;
   const laporan = {
     tahun: th, status: kel.status, status_label: kel.label, kelengkapan: kel.persen, lengkap: kel.lengkap, total: kel.total,
     dikirim_at: cur?.dikirim_at || null, arsip: lap.filter(lapSelesai).length, tahun_lalu_belum: lapLalu ? th - 1 : null, link: LAP_LINK,
-    pengingat: pengingatLaporanAktif(o, th, cur),
-    bulan_pengingat: bln === 12,
+    pengingat: pengingatLaporanAktif(o, periode?.tahun ?? th, lapPengingat),
+    bulan_pengingat: !!periode,
   };
   if (laporan.status === 'dikirim') menungguVerifikasi = true;
 
@@ -402,7 +455,7 @@ export function dashboardOf(o) {
     // Legal Standing hanya dihitung lengkap bila "Sudah Memiliki" dan PDF sudah diverifikasi admin.
     // Status "Belum Memiliki" sengaja menurunkan persentase sampai status dikembalikan ke "Sudah Memiliki".
     // Status/usulan yang masih menunggu acc dibatalkan lewat grupMenunggu di bawah.
-    [`Legal Standing (${legalLabel})`, 'sec-legal', stLegal.kode === 'terverifikasi' && !!(o.legal_jenis && o.nomor_sk) && !masaBuruk(e.legal)],
+    [`Salinan Badan Hukum / Legal Standing (${legalLabel})`, 'sec-legal', stLegal.kode === 'terverifikasi' && !!(o.legal_jenis && o.nomor_sk) && !masaBuruk(e.legal)],
     [`Dokumen wajib (PDF${masaBuruk(e.skto) ? ` · SKTO ${statusSkto}` : ''})`, 'sec-dokumen', PDF_WAJIB.every(([j]) => hasDisetujui(j)) && !!hasDisetujui('skto') && !masaBuruk(e.skto)],
     // Laporan tahunan baru dihitung lengkap setelah admin menyetujui (status 'selesai').
     [`Laporan Kegiatan Tahunan ${th} (${kel.label} · ${kel.persen}% lengkap)`, 'laporan', laporan.status === 'selesai'],
@@ -484,17 +537,17 @@ export function dashboardOf(o) {
   }
   if (!cekFinal[4][2]) {
     let detail;
-    if (grupMenunggu.has(4) && pendingDocs.some((f) => f.jenis_dokumen === LEGAL_DOC)) detail = 'PDF Legal Standing terakhir masih menunggu verifikasi admin.';
-    else if (grupMenunggu.has(4)) detail = 'Perubahan status/data Legal Standing masih menunggu verifikasi admin.';
-    else if (!ls) detail = 'Status kepemilikan Legal Standing belum ditentukan.';
-    else if (ls === 'tidak') detail = 'Status Legal Standing ditetapkan "Belum Memiliki", sehingga belum dihitung lengkap. Bila ternyata memiliki, ubah menjadi "Sudah Memiliki" dengan berkas terverifikasi.';
-    else if (stLegal.kode === 'belum_diunggah') detail = 'Ormas tercatat sudah memiliki Legal Standing, tetapi PDF-nya belum diunggah.';
-    else if (stLegal.kode === 'menunggu') detail = 'PDF Legal Standing menunggu verifikasi admin.';
+    if (grupMenunggu.has(4) && pendingDocs.some((f) => f.jenis_dokumen === LEGAL_DOC)) detail = `PDF ${LEGAL_NAME} terakhir masih menunggu verifikasi admin.`;
+    else if (grupMenunggu.has(4)) detail = `Perubahan status/data ${LEGAL_NAME} masih menunggu verifikasi admin.`;
+    else if (!ls) detail = `Status kepemilikan ${LEGAL_NAME} belum ditentukan.`;
+    else if (ls === 'tidak') detail = `Status ${LEGAL_NAME} ditetapkan "Belum Memiliki", sehingga belum dihitung lengkap. Bila ternyata memiliki, ubah menjadi "Sudah Memiliki" dengan berkas terverifikasi.`;
+    else if (stLegal.kode === 'belum_diunggah') detail = `Ormas tercatat sudah memiliki ${LEGAL_NAME}, tetapi PDF-nya belum diunggah.`;
+    else if (stLegal.kode === 'menunggu') detail = `PDF ${LEGAL_NAME} menunggu verifikasi admin.`;
     else if (stLegal.kode === 'perlu_perbaikan') detail = `Admin meminta perbaikan: ${legalFile?.catatan_verifikasi || 'periksa kembali berkas'}.`;
-    else if (masaBuruk(e.legal)) detail = `Masa berlaku Legal Standing ${statusLegalMasa.toLowerCase()}${infoMasa(e.legal) ? ` · ${infoMasa(e.legal)}` : ''}. Perbarui data lalu tunggu verifikasi admin.`;
-    else if (!(o.legal_jenis && o.nomor_sk)) detail = 'Jenis dan nomor SK Legal Standing belum lengkap.';
-    else detail = 'Legal Standing belum memenuhi syarat lengkap.';
-    tambahAlasan('Legal Standing', detail, '/portal/data#sec-legal');
+    else if (masaBuruk(e.legal)) detail = `Masa berlaku ${LEGAL_NAME} ${statusLegalMasa.toLowerCase()}${infoMasa(e.legal) ? ` · ${infoMasa(e.legal)}` : ''}. Perbarui data lalu tunggu verifikasi admin.`;
+    else if (!(o.legal_jenis && o.nomor_sk)) detail = `Jenis dan nomor SK ${LEGAL_NAME} belum lengkap.`;
+    else detail = `${LEGAL_NAME} belum memenuhi syarat lengkap.`;
+    tambahAlasan(LEGAL_NAME, detail, '/portal/data#sec-legal');
   }
   if (!cekFinal[5][2]) {
     const pendingPdf = pendingDocs.filter((f) => f.jenis_dokumen !== LEGAL_DOC).map((f) => dok.find((d) => d.kode === f.jenis_dokumen)?.nama || f.jenis_dokumen);
@@ -544,15 +597,15 @@ export function dashboardOf(o) {
     if (x.status_verifikasi === 'perlu_perbaikan') tambahMasalah(x.nama, `Perlu perbaikan: ${x.catatan || 'periksa kembali isian'}`, '/portal/data', 'Perlu Perbaikan');
     else if (x.status_verifikasi === 'menunggu' || x.status_verifikasi === 'menunggu_ulang') tambahMasalah(x.nama, 'Perubahan menunggu verifikasi admin', '/portal/data', 'Perlu Diperbarui');
   }
-  if (ls === '') tambahMasalah('Legal Standing', 'Status kepemilikan belum dikonfirmasi', '/portal/data#sec-legal', 'Perlu Dilengkapi');
+  if (ls === '') tambahMasalah(LEGAL_NAME, 'Status kepemilikan belum dikonfirmasi', '/portal/data#sec-legal', 'Perlu Dilengkapi');
   else if (ls === 'ya') {
-    if (stLegal.kode === 'belum_diunggah') tambahMasalah('Legal Standing', 'Sudah memiliki, tetapi dokumen belum diunggah', '/portal/data#sec-legal', 'Perlu Dilengkapi');
-    else if (stLegal.kode === 'menunggu') tambahMasalah('Legal Standing', 'Dokumen menunggu verifikasi admin', '/portal/data#sec-legal', 'Perlu Diperbarui');
-    else if (stLegal.kode === 'perlu_perbaikan') tambahMasalah('Legal Standing', `Dokumen perlu perbaikan: ${legalFile?.catatan_verifikasi || 'periksa kembali'}`, '/portal/data#sec-legal', 'Perlu Perbaikan');
-    if (!(o.legal_jenis && o.nomor_sk)) tambahMasalah('Legal Standing', 'Jenis dan nomor SK belum lengkap', '/portal/data#sec-legal', 'Perlu Dilengkapi');
-    if (stLegal.kode === 'terverifikasi' && ['Kedaluwarsa'].includes(statusMasa(e.legal, true))) tambahMasalah('Legal Standing', 'Masa berlaku sudah kedaluwarsa', '/portal/data#sec-legal', 'Perlu Diperbarui');
+    if (stLegal.kode === 'belum_diunggah') tambahMasalah(LEGAL_NAME, 'Sudah memiliki, tetapi dokumen belum diunggah', '/portal/data#sec-legal', 'Perlu Dilengkapi');
+    else if (stLegal.kode === 'menunggu') tambahMasalah(LEGAL_NAME, 'Dokumen menunggu verifikasi admin', '/portal/data#sec-legal', 'Perlu Diperbarui');
+    else if (stLegal.kode === 'perlu_perbaikan') tambahMasalah(LEGAL_NAME, `Dokumen perlu perbaikan: ${legalFile?.catatan_verifikasi || 'periksa kembali'}`, '/portal/data#sec-legal', 'Perlu Perbaikan');
+    if (!(o.legal_jenis && o.nomor_sk)) tambahMasalah(LEGAL_NAME, 'Jenis dan nomor SK belum lengkap', '/portal/data#sec-legal', 'Perlu Dilengkapi');
+    if (stLegal.kode === 'terverifikasi' && ['Kedaluwarsa'].includes(statusMasa(e.legal, true))) tambahMasalah(LEGAL_NAME, 'Masa berlaku sudah kedaluwarsa', '/portal/data#sec-legal', 'Perlu Diperbarui');
   } else if (ls === 'tidak') {
-    tambahMasalah('Legal Standing', 'Status "Belum Memiliki" belum memenuhi kelengkapan', '/portal/data#sec-legal', 'Perlu Dilengkapi');
+    tambahMasalah(LEGAL_NAME, 'Status "Belum Memiliki" belum memenuhi kelengkapan', '/portal/data#sec-legal', 'Perlu Dilengkapi');
   }
   if (cp.status !== 'Lengkap') tambahMasalah('Company Profile', cp.status.toLowerCase(), cp.link, 'Perlu Dilengkapi');
   const prioritas = ['Perlu Perbaikan', 'Perlu Dilengkapi', 'Perlu Diperbarui'];

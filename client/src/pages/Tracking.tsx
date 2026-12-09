@@ -148,7 +148,7 @@ export function TrackingPage() {
   if (!data) return (
     <div className="mx-auto max-w-5xl px-4 py-6 md:py-8">
       <section className="pub-hero">
-        <div className="photo kenburns -z-20" style={{ backgroundImage: "url('/bg-malioboro.jpg')" }} aria-hidden="true" />
+        <div className="photo kenburns -z-20" style={{ backgroundImage: "url('/hero-yogyakarta.jpg')", backgroundPosition: 'center 58%' }} aria-hidden="true" />
         <div className="hero-chip"><span className="h-1.5 w-1.5 rounded-full bg-gold-soft" /> Layanan Publik · Bidang Poldagri</div>
         <h1 className="display mt-4 text-3xl text-white md:text-4xl">Tracking Pendaftaran</h1>
         <p className="mt-3 max-w-2xl text-sm leading-relaxed text-slate-200">Pantau status pendaftaran ormas Anda dengan aman. Data hanya ditampilkan setelah verifikasi Tracking ID dan Kode OTP.</p>
@@ -185,7 +185,7 @@ export function TrackingPage() {
   return (
     <div className="stagger mx-auto max-w-5xl space-y-4 px-4 py-6 md:py-8">
       <section className="pub-hero !py-7">
-        <div className="photo kenburns -z-20" style={{ backgroundImage: "url('/bg-tugu.jpg')" }} aria-hidden="true" />
+        <div className="photo kenburns -z-20" style={{ backgroundImage: "url('/hero-yogyakarta.jpg')", backgroundPosition: 'center 58%' }} aria-hidden="true" />
         <div className="flex flex-wrap items-end justify-between gap-4">
           <div><div className="hero-chip"><span className="h-1.5 w-1.5 rounded-full bg-gold-soft" /> Monitoring Pendaftaran</div>
             <h1 className="display mt-3 text-2xl text-white md:text-3xl">Tracking Pendaftaran</h1>
