@@ -244,7 +244,7 @@ const now = () => new Date().toISOString();
 const initialPassword = process.env.ADMIN_INITIAL_PASSWORD || crypto.randomBytes(9).toString('base64url');
 if (!db.prepare('select 1 from roles limit 1').get()) {
   db.transaction(() => {
-    const defaults = { app_name: 'SIDOMAS', max_pdf_mb: 20, max_pdf_count: 10, session_minutes: 120, login_max_attempts: 10, catalog_public: 'true', recovery_from: 'no-reply@sidomas.local', ormas_seq: 0, roles_v2: 'done' };
+    const defaults = { app_name: 'SIDOMAS', max_pdf_mb: 20, max_pdf_count: 10, session_minutes: 120, login_max_attempts: 10, catalog_public: 'true', recovery_from: 'no-reply@sidomas.local', ormas_seq: 0, roles_v2: 'done', maintenance_mode: 'false', maintenance_message: '' };
     for (const [k, v] of Object.entries(defaults)) setSetting(k, v);
     const ins = db.prepare('insert into roles(nama_role,permissions) values(?,?)');
     for (const [nama, perms] of Object.entries(ROLE_PERMS)) ins.run(nama, JSON.stringify(perms));
@@ -415,5 +415,9 @@ export function perbaikiItemTerverifikasi() {
 
 if (getSetting('perbaikan_item_terverifikasi_v2') !== 'done') perbaikiItemTerverifikasi();
 setSetting('perbaikan_item_terverifikasi_v2', 'done');
+
+// Mode perawatan: pastikan kuncinya selalu ada pada database lama.
+if (getSetting('maintenance_mode') == null) setSetting('maintenance_mode', 'false');
+if (getSetting('maintenance_message') == null) setSetting('maintenance_message', '');
 
 // (Pembersihan otomatis data "(DEMO SIMULASI)" sudah dihapus: tidak ada data yang dihapus saat server start.)

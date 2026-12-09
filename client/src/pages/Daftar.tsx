@@ -2,11 +2,11 @@ import React, { useState } from 'react';
 import { Link } from 'react-router-dom';
 import { CheckCircle2, Copy, Download, Send } from 'lucide-react';
 import { api } from '../api';
-import { ADART, COMPANY_PROFILE, CompanyProfileGuide, CpChecklist, DOC_TYPES, DOKUMENTASI, KEMANTREN, LegalStatusFields, LinkInputs, docAccept, docTypeOk, fmtSize, useFetch, useToast } from '../ui';
+import { ADART, COMPANY_PROFILE, CompanyProfileGuide, DOK_UTAMA, DOKUMENTASI, KEMANTREN, LEGAL_NAME, LegalStatusFields, LinkInputs, TemplateWajib, TEMPLATE_LAP, docAccept, docTypeOk, fmtSize, useFetch, useToast } from '../ui';
 
 const BENTUK = ['YAYASAN', 'PERKUMPULAN', 'LEMBAGA', 'PAGUYUBAN', 'LAINNYA'];
 const MEM: [string, string][] = [['anggota_total', 'Total anggota'], ['anggota_perempuan', 'Anggota perempuan'], ['anggota_lansia', 'Anggota lansia'], ['anggota_disabilitas', 'Anggota disabilitas']];
-const KEYS = ['bidang_kegiatan', 'kemantren', 'nama_ketua', 'sekretaris', 'bendahara', 'nomor_whatsapp_ketua', 'telepon_ormas', 'email_ormas', 'alamat', 'legal_status', 'legal_jenis', 'nomor_sk', 'legal_tahun', 'legal_berlaku_sd', ...MEM.map(([k]) => k), 'link_dokumentasi', 'link_instagram', 'link_youtube', 'link_tiktok', 'cp_bagian'];
+const KEYS = ['bidang_kegiatan', 'kemantren', 'nama_ketua', 'sekretaris', 'bendahara', 'nomor_whatsapp_ketua', 'telepon_ormas', 'email_ormas', 'alamat', 'legal_status', 'legal_jenis', 'nomor_sk', 'legal_tahun', 'legal_berlaku_sd', ...MEM.map(([k]) => k), 'link_dokumentasi', 'link_instagram', 'link_youtube', 'link_tiktok'];
 const Tag = ({ wajib }: { wajib: boolean }) => <span className={`chip ml-2 align-middle !text-[10px] uppercase ${wajib ? 'text-bad' : 'text-muted'}`}>{wajib ? 'Wajib diisi' : 'Opsional'}</span>;
 
 // Pendaftaran ormas baru (publik). Label "Wajib diisi" atau "Opsional" ditampilkan di judul tiap kategori.
@@ -57,6 +57,9 @@ export function Daftar() {
     if (!logo) return toast('Logo ormas wajib diunggah', false);
     if (!files.adart) return toast('Dokumen AD/ART wajib diunggah', false);
     if (!files.company_profile) return toast('Company Profile wajib diunggah', false);
+    const kurang = DOK_UTAMA.filter(([j]) => !files[j]);
+    if (kurang.length) return toast('Dokumen wajib belum diunggah: ' + kurang.map(([, l]) => l).join(', '), false);
+    if (String(f.legal_status ?? '').trim().toLowerCase() === 'ya' && !files.legal) return toast(`PDF ${LEGAL_NAME} wajib diunggah karena status "Ya, sudah memiliki"`, false);
     const tot = +f.anggota_total; if (['anggota_perempuan', 'anggota_lansia', 'anggota_disabilitas'].some((k) => +f[k] > tot)) return toast('Jumlah perempuan, lansia, dan disabilitas tidak boleh lebih besar dari total anggota', false);
     setBusy(true);
     const fd = new FormData(); fd.append('nama_ormas', String(f.nama_ormas ?? '').trim()); fd.append('kategori_nama', kat); fd.append('bentuk', bentuk);
@@ -108,10 +111,10 @@ export function Daftar() {
   return (
     <div className="mx-auto max-w-5xl px-4 py-6 md:py-8">
       <section className="pub-hero">
-        <div className="photo kenburns -z-20" style={{ backgroundImage: "url('/bg-tugu.jpg')" }} aria-hidden="true" />
-        <div className="hero-chip"><span className="h-1.5 w-1.5 rounded-full bg-gold-soft" /> Formulir Publik · Bidang Poldagri</div>
-        <h1 className="display mt-4 text-3xl text-white md:text-4xl">Pendaftaran Ormas Baru</h1>
-        <p className="mt-3 max-w-2xl text-sm leading-relaxed text-slate-200">Isi data ormas Anda. Data diperiksa admin dan baru tampil di katalog setelah disetujui.</p>
+        <div className="photo kenburns -z-20" style={{ backgroundImage: "url('/hero-yogyakarta.jpg')", backgroundPosition: 'center 58%' }} aria-hidden="true" />
+        <div className="hero-chip anim-fade-up"><span className="h-1.5 w-1.5 animate-pulse rounded-full bg-gold-soft" /> Formulir Publik · Bidang Poldagri</div>
+        <h1 className="display anim-fade-up anim-d1 mt-4 text-3xl text-white md:text-4xl">Pendaftaran Ormas Baru</h1>
+        <p className="anim-fade-up anim-d2 mt-3 max-w-2xl text-sm leading-relaxed text-slate-200">Isi data ormas Anda. Data diperiksa admin dan baru tampil di katalog setelah disetujui.</p>
       </section>
       <p className="mt-4 text-xs text-muted">Keterangan: <Tag wajib /> harus dilengkapi sebelum mengirim. <Tag wajib={false} /> boleh dikosongkan.</p>
       <form onSubmit={submit} className="pub-card-solid mt-4 grid gap-3 p-4 sm:p-6 md:grid-cols-2">
@@ -156,7 +159,7 @@ export function Daftar() {
           <div className="grid gap-3 sm:grid-cols-2">
             {T('nomor_whatsapp_ketua', 'Nomor telepon pribadi ketua (untuk konfirmasi dari kami)', { type: 'tel', ph: '081234567890', req: true, max: 25 })}
             {T('telepon_ormas', 'Nomor telepon resmi ormas', { type: 'tel', ph: '0274 000 0000', max: 25 })}
-            <p className="col-span-full text-xs text-muted">Nomor ketua bersifat pribadi dan hanya ditampilkan tersamarkan di katalog publik. Nomor telepon ormas adalah kontak resmi organisasi dan ditampilkan lengkap di katalog.</p>
+            <p className="col-span-full text-xs text-muted">Nomor pribadi ketua tidak dipublikasikan di katalog dan hanya dipakai untuk konfirmasi internal. Nomor telepon resmi ormas yang akan tampil di katalog.</p>
             {T('email_ormas', 'Email ormas', { type: 'email', req: true })}
             <div><label className="lbl" htmlFor="al">Alamat kantor / sekretariat</label><textarea id="al" rows={2} maxLength={500} required className="inp" value={f.alamat} onChange={(e) => set('alamat', e.target.value)} /></div>
           </div>
@@ -171,20 +174,36 @@ export function Daftar() {
         </section>
 
         <section className="pub-group md:col-span-2">
-          {H('Dokumen Tambahan', true)}
+          {H(`Dokumen Wajib (PDF, maks. ${maxMb} MB per file)`, true)}
+          <div className="grid gap-3 sm:grid-cols-2 md:grid-cols-3">{DOK_UTAMA.map(([j, l]) => FileBox(j, l))}</div>
+          <p className="mt-2 text-xs text-muted">Ketiga dokumen ini wajib diunggah sebelum pendaftaran dikirim.</p>
+        </section>
+
+        <section className="pub-group md:col-span-2">
+          {H('AD/ART dan Company Profile', true)}
           <div className="grid gap-3 sm:grid-cols-2">{FileBox(ADART[0], 'AD/ART (PDF)')}{FileBox(COMPANY_PROFILE[0], 'Company Profile ormas (PDF / PPT / PPTX, tampil terbuka di katalog)')}</div>
+          <div className="mt-3"><TemplateWajib /></div>
           <div className="mt-3"><CompanyProfileGuide compact /></div>
-          <CpChecklist ringkas value={f.cp_bagian} onChange={(v) => set('cp_bagian', v)} />
         </section>
 
         <section className="pub-group md:col-span-2">
-          {H('Legal Standing', true)}
-          <div className="grid gap-3 sm:grid-cols-2 md:grid-cols-4"><LegalStatusFields f={f} set={set} padat /></div>
+          {H(LEGAL_NAME, true)}
+          <div className="grid gap-3 sm:grid-cols-2 md:grid-cols-4">
+            <LegalStatusFields f={f} set={set} padat />
+            {String(f.legal_status ?? '').trim().toLowerCase() === 'ya' && <div className="md:col-span-4">
+              {FileBox('legal', 'Salinan Badan Hukum / Legal Standing (PDF)')}
+              <p className="mt-1 text-xs text-muted">Wajib diunggah karena Anda memilih <b>Ya, sudah memiliki</b>. Berkas ini menjadi PDF {LEGAL_NAME} dan diperiksa admin.</p>
+            </div>}
+          </div>
         </section>
 
         <section className="pub-group md:col-span-2">
-          {H(`Dokumen PDF (maks. ${maxMb} MB per file)`, false)}
-          <div className="grid gap-3 sm:grid-cols-2 md:grid-cols-3">{DOC_TYPES.filter(([j]: string[]) => j !== 'skto').map(([j, l]: string[]) => FileBox(j, l))}{FileBox(DOKUMENTASI[0], 'Laporan kegiatan tahunan (PDF)')}</div>
+          {H('Laporan Kegiatan Tahunan', false)}
+          <div className="grid gap-3 sm:grid-cols-2">{FileBox(DOKUMENTASI[0], 'Laporan kegiatan tahunan (PDF)')}</div>
+          <div className="mt-2 flex flex-wrap items-center gap-2">
+            <a className="btn-o" href={TEMPLATE_LAP} download><Download size={14} /> Unduh template Laporan Kegiatan Tahunan (.docx)</a>
+            <p className="text-xs text-muted">Boleh dikosongkan saat mendaftar; laporan tahunan dapat diunggah kapan saja lewat portal ormas. Gunakan template Laporan Kegiatan Tahunan yang tersedia pada bagian Company Profile di atas agar isi laporan seragam.</p>
+          </div>
         </section>
 
         <section className="pub-group md:col-span-2">

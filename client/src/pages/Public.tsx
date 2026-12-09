@@ -1,17 +1,20 @@
 import React, { useEffect, useState } from 'react';
 import { Link, useParams, useSearchParams } from 'react-router-dom';
-import { ArrowLeft, ArrowRight, Building2, Download, ExternalLink, FileText, Link2, Mail, MapPin, MessageCircle, Phone, Search, ShieldCheck, Users } from 'lucide-react';
+import { ArrowLeft, ArrowRight, Building2, Download, ExternalLink, FileText, Link2, Mail, MapPin, Phone, Search, ShieldCheck, Users } from 'lucide-react';
 import { Badge, CompanyProfileGuide, CpStatus, DOC_STATUS, Empty, InstagramIcon, nf, rincian, ErrorBox, Pager, fmtSize, qs, useDebounced, useFetch } from '../ui';
 
 export const useMeta = () => useFetch<any>('/public/meta');
-const waNumber = (n: string) => n.replace(/\D/g, '').replace(/^0/, '62'); // 0812... -> 62812... untuk tautan wa.me
 
 export function About() {
   return (
-    <div className="stagger mx-auto max-w-3xl px-4 py-12">
-      <div><p className="eyebrow">Tentang</p><h1 className="display mt-3 text-4xl text-ink">Tentang Sistem</h1>
-        <p className="mt-5 text-lg leading-relaxed text-muted">SIDOMAS membantu Bidang Poldagri mendigitalkan data organisasi kemasyarakatan: data dasar ormas, dokumen legalitas dalam format PDF, dan status kelengkapannya.</p></div>
-      <section className="card mt-9 p-6 sm:p-8"><h2 className="display text-2xl">Cara mengakses dokumen</h2>
+    <div className="stagger mx-auto max-w-5xl px-4 py-6 md:py-8">
+      <section className="pub-hero">
+        <div className="photo kenburns -z-20" style={{ backgroundImage: "url('/hero-yogyakarta.jpg')", backgroundPosition: 'center 58%' }} aria-hidden="true" />
+        <div className="hero-chip anim-fade-up"><span className="h-1.5 w-1.5 animate-pulse rounded-full bg-gold-soft" /> Informasi Sistem · Bidang Poldagri</div>
+        <h1 className="display anim-fade-up anim-d1 mt-4 text-3xl text-white md:text-4xl">Tentang Sistem</h1>
+        <p className="anim-fade-up anim-d2 mt-3 max-w-2xl text-sm leading-relaxed text-slate-200">SIDOMAS membantu Bidang Poldagri mendigitalkan data organisasi kemasyarakatan: data dasar ormas, dokumen legalitas dalam format PDF, dan status kelengkapannya.</p>
+      </section>
+      <section className="card mt-6 p-6 sm:p-8"><h2 className="display text-2xl">Cara mengakses dokumen</h2>
         <ol className="mt-6 space-y-5">{['Buka Katalog Ormas, lalu tekan "Lihat Data Ormas" pada ormas yang dicari.', 'Lihat logo, struktur pengurus, dan email ormas.', 'Pilih PDF pada data ormas, lalu buka langsung di browser atau unduh.', 'Tidak memerlukan username atau password tambahan.'].map((t, i) => (
           <li key={t} className="flex gap-4"><span className="grid h-8 w-8 shrink-0 place-items-center rounded-full border border-gold/60 font-serif text-sm text-ink">{i + 1}</span><p className="pt-1">{t}</p></li>))}</ol></section>
       <div className="note-warn mt-5 flex gap-3 !p-4"><ShieldCheck className="shrink-0 text-gold" />Sistem ini merupakan sistem administrasi dan dokumentasi internal.</div>
@@ -29,7 +32,7 @@ export function Catalog() {
   return (
     <div className="mx-auto max-w-6xl px-4 py-6 md:py-8">
       <section className="pub-hero">
-        <div className="photo kenburns -z-20" style={{ backgroundImage: "url('/bg-malioboro.jpg')" }} aria-hidden="true" />
+        <div className="photo kenburns -z-20" style={{ backgroundImage: "url('/hero-yogyakarta.jpg')", backgroundPosition: 'center 58%' }} aria-hidden="true" />
         <div className="hero-chip"><span className="h-1.5 w-1.5 rounded-full bg-gold-soft" /> Direktori Publik · Bidang Poldagri</div>
         <h1 className="display mt-4 text-3xl text-white md:text-5xl">Katalog Ormas</h1>
         <p className="mt-3 max-w-2xl text-sm leading-relaxed text-slate-200">Telusuri data ormas, struktur pengurus, dan Company Profile. Akses terbuka untuk umum tanpa username atau password tambahan.</p>
@@ -103,12 +106,8 @@ export function OrmasPublic() {
           <div className="pub-card p-5 sm:p-6"><h2 className="mb-2 text-lg font-bold text-ink">Kontak</h2>
             <div className="flex flex-wrap gap-x-8 gap-y-2 text-sm">
               <p className="flex min-w-0 items-center gap-2"><Mail size={16} className="shrink-0 text-link" />{o.email_ormas ? <a className="min-w-0 text-link underline [overflow-wrap:anywhere]" href={`mailto:${o.email_ormas}`}>{o.email_ormas}</a> : <span className="text-muted">Email belum diisi</span>}</p>
-              <p className="flex min-w-0 items-center gap-2"><MessageCircle size={16} className="shrink-0 text-link" />{o.nomor_whatsapp_ketua ? (
-                /\*/.test(o.nomor_whatsapp_ketua)
-                  ? <><span className="min-w-0 font-semibold text-ink [overflow-wrap:anywhere]">{o.nomor_whatsapp_ketua}</span><span className="shrink-0 text-xs text-muted">(WhatsApp ketua, disamarkan)</span></>
-                  : <><a className="text-link underline" target="_blank" rel="noreferrer" href={`https://wa.me/${waNumber(o.nomor_whatsapp_ketua)}`}>{o.nomor_whatsapp_ketua}</a><span className="shrink-0 text-xs text-muted">(WhatsApp ketua)</span></>
-              ) : <span className="text-muted">Nomor WhatsApp belum diisi</span>}</p>
               <p className="flex min-w-0 items-center gap-2"><Phone size={16} className="shrink-0 text-link" />{o.telepon_ormas ? <a className="min-w-0 text-link underline [overflow-wrap:anywhere]" href={`tel:${String(o.telepon_ormas).replace(/[^\d+]/g, '')}`}>{o.telepon_ormas}</a> : <span className="text-muted">Nomor telepon ormas belum diisi</span>}<span className="shrink-0 text-xs text-muted">(telepon resmi ormas)</span></p>
+              <p className="w-full text-xs text-muted">Nomor pribadi ketua tidak dipublikasikan. Hubungi ormas melalui email atau telepon resmi di atas.</p>
             </div></div>
           {o.alamat && <div className="pub-card p-5 sm:p-6"><h2 className="mb-2 text-lg font-bold text-ink">Lokasi Kantor</h2>
             <p className="flex items-start gap-2 text-sm"><MapPin size={16} className="mt-0.5 shrink-0 text-link" />{o.alamat}</p>

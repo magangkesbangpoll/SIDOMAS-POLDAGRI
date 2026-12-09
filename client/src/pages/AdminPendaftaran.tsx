@@ -13,8 +13,11 @@ const OPSIONAL_DATA = new Set([
   'link_dokumentasi', 'link_instagram', 'link_youtube', 'link_tiktok',
   'cp_bagian',
 ]);
+// SK Pengurusan, Surat Keterangan Domisili, dan Program Kerja kini wajib. Salinan Badan
+// Hukum baru (legal) wajib bila status "ya", sehingga tidak masuk daftar opsional.
+// badan_hukum dipertahankan untuk pendaftaran lama yang masih memakai kunci itu.
 const OPSIONAL_DOK = new Set([
-  'sk_pengurusan', 'surat_domisili', 'program_kerja', 'badan_hukum', 'skto', 'dokumentasi',
+  'badan_hukum', 'skto', 'dokumentasi',
 ]);
 // null, undefined, string kosong/spasi, dan daftar yang hanya berisi pemisah dianggap tidak diisi.
 const adaIsi = (v: any): boolean => {
@@ -142,7 +145,7 @@ export function PendaftaranPage() {
           {p.status === 'hangus' && <p className="text-xs text-bad">Batas revisi {fmtDate(p.batas_revisi)} terlampaui. Pengajuan hangus; admin masih dapat memberi izin khusus.</p>}
           {p.status === 'ditolak' && <p className="text-xs text-warn">Pendaftaran ini ditolak. Bila salah tolak, buka <b>Periksa &amp; setujui</b>, tandai semua item <b>Terverifikasi</b>, lalu <b>Setujui pendaftaran ormas</b>. Berkas masih tersimpan.</p>}
           <dl className="grid gap-x-6 gap-y-1 text-sm md:grid-cols-2">
-            {([['Ketua', p.data.nama_ketua], ['Telepon pribadi ketua', p.data.nomor_whatsapp_ketua], ['Telepon ormas', p.data.telepon_ormas], ['Email', p.data.email_ormas], ['Bentuk', p.data.bentuk], ['Kemantren', p.data.kemantren], ['Bidang kegiatan', p.data.bidang_kegiatan], ['Alamat', p.data.alamat], ['Legal standing', <LegalBadge status={p.data.legal_status} />], ['Detail legal', p.data.legal_status === 'ya' ? [p.data.legal_jenis, p.data.nomor_sk, p.data.legal_tahun && `Tahun ${p.data.legal_tahun}`, p.data.legal_berlaku_sd && `s/d ${p.data.legal_berlaku_sd}`].filter(Boolean).join(' · ') : ''], ['Jumlah anggota', p.data.anggota_total]] as [string, any][]).filter(([, v]) => adaIsi(v)).map(([k, v]) => <div key={k}><dt className="inline font-semibold text-muted">{k}: </dt><dd className="inline">{v}</dd></div>)}
+            {([['Ketua', p.data.nama_ketua], ['Telepon pribadi ketua', p.data.nomor_whatsapp_ketua], ['Telepon ormas', p.data.telepon_ormas], ['Email', p.data.email_ormas], ['Bentuk', p.data.bentuk], ['Kemantren', p.data.kemantren], ['Bidang kegiatan', p.data.bidang_kegiatan], ['Alamat', p.data.alamat], ['Salinan Badan Hukum / Legal Standing', <LegalBadge status={p.data.legal_status} />], ['Detail legal', p.data.legal_status === 'ya' ? [p.data.legal_jenis, p.data.nomor_sk, p.data.legal_tahun && `Tahun ${p.data.legal_tahun}`, p.data.legal_berlaku_sd && `s/d ${p.data.legal_berlaku_sd}`].filter(Boolean).join(' · ') : ''], ['Jumlah anggota', p.data.anggota_total]] as [string, any][]).filter(([, v]) => adaIsi(v)).map(([k, v]) => <div key={k}><dt className="inline font-semibold text-muted">{k}: </dt><dd className="inline">{v}</dd></div>)}
           </dl>
           {p.docs.length > 0 && <div className="flex flex-wrap gap-2 text-xs">{p.docs.map((d: any) => <a key={d.id} className="btn-o" target="_blank" rel="noreferrer" href={`/api/admin/pendaftaran/${p.id}/dok/${d.id}`}>{d.jenis === 'dokumentasi' ? 'Laporan Kegiatan Tahunan' : d.jenis.replace(/_/g, ' ')} ({fmtSize(d.ukuran)})</a>)}</div>}
           {p.catatan && <p className="text-sm text-bad">Catatan: {p.catatan}</p>}

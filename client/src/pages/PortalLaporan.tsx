@@ -2,7 +2,7 @@ import React, { useEffect, useState } from 'react';
 import { Link } from 'react-router-dom';
 import { ArrowLeft, CheckCircle2, Download, FileText, Lock, Save, Send } from 'lucide-react';
 import { api } from '../api';
-import { Confirm, Empty, ErrorBox, LaporanBadge, Loading, Skeleton, fmtDate, fmtSize, useFetch, useToast } from '../ui';
+import { Confirm, Empty, ErrorBox, LaporanBadge, Loading, Skeleton, TEMPLATE_LAP, fmtDate, fmtSize, useFetch, useToast } from '../ui';
 import { ChangePassword } from './AdminAuth';
 import { PortalHeader, usePortalAuth } from './Portal';
 
@@ -27,7 +27,8 @@ export function PortalLaporan() {
       <PortalHeader />
       <main className="stagger mx-auto max-w-5xl space-y-4 px-3 py-5 sm:px-4">
         <div className="flex flex-wrap items-end justify-between gap-3">
-          <div><p className="eyebrow">Kewajiban tahunan</p><h1 className="page-title">Laporan Kegiatan Tahunan</h1><p className="page-sub">Cukup unggah <b>satu file PDF per tahun</b> — tidak perlu mengisi kolom satu per satu. Laporan yang sudah dikirim terkunci sebagai arsip dan tidak hilang pada tahun berikutnya.</p></div>
+          <div><p className="eyebrow">Kewajiban tahunan</p><h1 className="page-title">Laporan Kegiatan Tahunan</h1><p className="page-sub">Cukup unggah <b>satu file PDF per tahun</b> — tidak perlu mengisi kolom satu per satu. Laporan yang sudah dikirim terkunci sebagai arsip dan tidak hilang pada tahun berikutnya.</p>
+            <a className="btn-o mt-2 inline-flex !py-1 !text-xs" href={TEMPLATE_LAP} download><Download size={14} /> Unduh template laporan (.docx)</a></div>
           <Link to="/portal/dashboard" className="btn-o"><ArrowLeft size={15} /> Dashboard</Link>
         </div>
 

@@ -5,6 +5,7 @@ import './index.css';
 import './inputfilter'; // filter input otomatis di semua form
 import { ToastProvider } from './ui';
 import { ThemeSync } from './theme';
+import { MaintenanceGate } from './maintenance';
 import { About, Catalog, OrmasPublic } from './pages/Public';
 import { Home, PublicLayout } from './pages/Landing';
 import { AdminShell } from './pages/Admin';
@@ -29,7 +30,8 @@ ReactDOM.createRoot(document.getElementById('root')!).render(
   <BrowserRouter>
     <ThemeSync />
     <ToastProvider>
-      <Routes>
+      <MaintenanceGate>
+        <Routes>
         <Route element={<PublicLayout />}>
           <Route index element={<Home />} />
           <Route path="katalog" element={<Catalog />} />
@@ -62,6 +64,7 @@ ReactDOM.createRoot(document.getElementById('root')!).render(
           <Route path="pengaturan" element={<SettingsPage />} />
         </Route>
       </Routes>
+      </MaintenanceGate>
     </ToastProvider>
   </BrowserRouter>,
 );

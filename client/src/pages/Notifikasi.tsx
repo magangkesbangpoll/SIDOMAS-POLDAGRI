@@ -145,11 +145,11 @@ export function ExpiredPage() {
   );
   return (
     <div className="stagger space-y-4">
-      <div><p className="eyebrow">Masa berlaku</p><h1 className="page-title">Dokumen Kedaluwarsa</h1><p className="text-sm text-muted">Dihitung otomatis dari tanggal "Berlaku s/d" pada SKTO dan Legal Standing setiap ormas (acuan: tanggal hari ini, zona WIB).</p></div>
+      <div><p className="eyebrow">Masa berlaku</p><h1 className="page-title">Dokumen Kedaluwarsa</h1><p className="text-sm text-muted">Dihitung otomatis dari tanggal "Berlaku s/d" pada SKTO dan Salinan Badan Hukum / Legal Standing setiap ormas (acuan: tanggal hari ini, zona WIB).</p></div>
       <div className="card flex flex-wrap items-center gap-3 p-3">
         <label className="text-sm font-semibold text-body" htmlFor="hr">Tampilkan yang berakhir dalam</label>
         <select id="hr" className="inp w-auto" value={hari} onChange={(e) => setHari(+e.target.value)}>{[30, 60, 90, 180, 365].map((h) => <option key={h} value={h}>{h} hari ke depan</option>)}</select>
-        <select className="inp w-auto" aria-label="Jenis dokumen" value={jenis} onChange={(e) => setJenis(e.target.value)}><option value="">SKTO dan Legal Standing</option><option>SKTO</option><option>Legal Standing</option></select>
+        <select className="inp w-auto" aria-label="Jenis dokumen" value={jenis} onChange={(e) => setJenis(e.target.value)}><option value="">SKTO dan Salinan Badan Hukum / Legal Standing</option><option>SKTO</option><option>Salinan Badan Hukum / Legal Standing</option></select>
       </div>
       {error ? <ErrorBox text={error} retry={reload} /> : loading && !data ? <Skeleton /> : (
         <>

@@ -3,7 +3,7 @@ import { Link } from 'react-router-dom';
 import { Bar, BarChart, Cell, Pie, PieChart, ResponsiveContainer, Tooltip, XAxis, YAxis } from 'recharts';
 import { ArrowRight, ArrowUpRight, BadgeCheck, Building2, CalendarClock, CalendarX2, ClipboardList, Download, FileWarning, Plus, ShieldCheck, ShieldQuestion, UserPlus } from 'lucide-react';
 import { CountUp, LiveClock } from '../fx';
-import { Badge, Empty, ErrorBox, LegalBadge, STATUS_COLOR, fmtDate, legalVerifikasiLabel, tglIndo, useFetch } from '../ui';
+import { Badge, Empty, ErrorBox, LEGAL_NAME, LegalBadge, STATUS_COLOR, fmtDate, legalVerifikasiLabel, tglIndo, useFetch } from '../ui';
 import { useAuth } from './Admin';
 
 const WIB = 'Asia/Jakarta';
@@ -49,7 +49,7 @@ export function Dashboard() {
     <div className="stagger space-y-4">
       {/* Sambutan */}
       <section className="card relative overflow-hidden !rounded-3xl p-5 md:p-7">
-        <div aria-hidden="true" className="photo kenburns opacity-[.16]" style={{ backgroundImage: "url('/bg-tugu.jpg')", backgroundPosition: 'center 62%', WebkitMaskImage: 'linear-gradient(90deg, transparent 30%, #000)', maskImage: 'linear-gradient(90deg, transparent 30%, #000)' }} />
+        <div aria-hidden="true" className="photo kenburns opacity-[.18]" style={{ backgroundImage: "url('/hero-yogyakarta.jpg')", backgroundPosition: 'center 58%', WebkitMaskImage: 'linear-gradient(90deg, transparent 30%, #000)', maskImage: 'linear-gradient(90deg, transparent 30%, #000)' }} />
         <div className="relative flex flex-wrap items-end justify-between gap-5">
           <div className="min-w-0">
             <p className="eyebrow">{new Date().toLocaleDateString('id-ID', { timeZone: WIB, weekday: 'long', day: 'numeric', month: 'long', year: 'numeric' })}</p>
@@ -73,15 +73,14 @@ export function Dashboard() {
         <Stat delay={0} label="Ormas Terdaftar" value={s.terdaftar} icon={Building2} to="/admin/ormas" hint="Total seluruh ormas yang tersimpan di sistem." />
         <Stat delay={40} label="Ormas Aktif" value={s.aktif} icon={BadgeCheck} to="/admin/ormas" tone="text-ok" hint="Ormas dengan status operasional Aktif." />
         <Stat delay={80} label="Pendaftaran Baru (Tindak Lanjuti)" value={s.pendaftaran_baru} icon={UserPlus} to="/admin/pendaftaran" tone={s.pendaftaran_baru ? 'text-warn' : 'text-gold'} hint="Pengajuan ormas baru yang belum disetujui/ditolak admin." />
-        <Stat delay={120} label="Perlu Diverifikasi" value={s.perlu_verifikasi} icon={ShieldQuestion} to="/admin/ormas" tone="text-info" hint="Ormas yang mengajukan perubahan data/PDF/logo dan belum diputus admin." />
-        <Stat delay={160} label="Belum Melengkapi Dokumen" value={s.belum_lengkap} icon={FileWarning} to="/admin/ormas" tone="text-warn" hint="Ormas dengan status dokumen Belum Lengkap." />
-        <Stat delay={200} label="Dokumen Sudah Kedaluwarsa" value={exp.sudah} icon={CalendarX2} to="/admin/kedaluwarsa" tone="text-bad" hint="Berkas SKTO/Legal Standing yang masa berlakunya sudah lewat." />
+        <Stat delay={120} label="Perlu Diverifikasi" value={s.perlu_verifikasi} icon={ShieldQuestion} to="/admin/ormas?status_dokumen=Perlu%20Diverifikasi" tone="text-info" hint="Ormas yang mengajukan perubahan data/PDF/logo dan belum diputus admin." />
+        <Stat delay={160} label="Belum Melengkapi Dokumen" value={s.belum_lengkap} icon={FileWarning} to="/admin/ormas?status_dokumen=Belum%20Lengkap" tone="text-warn" hint="Ormas dengan status dokumen Belum Lengkap." />
+        <Stat delay={200} label="Dokumen Sudah Kedaluwarsa" value={exp.sudah} icon={CalendarX2} to="/admin/kedaluwarsa" tone="text-bad" hint={`Berkas SKTO/${LEGAL_NAME} yang masa berlakunya sudah lewat.`} />
         <Stat delay={240} label="Dokumen Segera Berakhir (90 hari)" value={exp.segera} icon={CalendarClock} to="/admin/kedaluwarsa" tone="text-warn" hint="Berkas yang akan kedaluwarsa dalam 90 hari ke depan." />
-        <Stat delay={280} label="Kategori yang memiliki ormas" value={d.by_kategori.length} icon={Building2} to="/admin/ormas" hint="Jumlah kategori yang digunakan minimal oleh satu ormas." />
-        <Stat delay={320} label="Sudah memiliki Legal Standing" value={d.legal?.ya ?? 0} icon={ShieldCheck} to="/admin/ormas?legal_status=ya" tone="text-ok" hint="Ormas dengan status kepemilikan Legal Standing: Ya." />
-        <Stat delay={360} label="Belum memiliki Legal Standing" value={(d.legal?.tidak ?? 0) + (d.legal?.belum ?? 0)} icon={ShieldQuestion} to="/admin/ormas?legal_status=belum" tone={(d.legal?.tidak ?? 0) + (d.legal?.belum ?? 0) ? 'text-warn' : 'text-gold'} hint="Status Tidak + status kepemilikan belum dijawab." />
-        <Stat delay={370} label="Legal Standing menunggu verifikasi" value={d.legal?.perhatian?.menunggu ?? 0} icon={ShieldQuestion} to="/admin/ormas" tone={d.legal?.perhatian?.menunggu ? 'text-info' : 'text-gold'} hint="PDF Legal Standing sudah diunggah, tetapi belum disetujui admin." />
-        <Stat delay={380} label="Legal Standing perlu diunggah/diperbaiki" value={(d.legal?.perhatian?.belum_upload ?? 0) + (d.legal?.perhatian?.perlu_perbaikan ?? 0)} icon={FileWarning} to="/admin/ormas" tone={(d.legal?.perhatian?.belum_upload ?? 0) + (d.legal?.perhatian?.perlu_perbaikan ?? 0) ? 'text-bad' : 'text-gold'} hint="Status Ya, tetapi PDF belum ada atau diminta perbaikan admin." />
+        <Stat delay={280} label={`Sudah memiliki ${LEGAL_NAME}`} value={d.legal?.ya ?? 0} icon={ShieldCheck} to="/admin/ormas?legal_status=ya" tone="text-ok" hint={`Ormas dengan status kepemilikan ${LEGAL_NAME}: Ya.`} />
+        <Stat delay={320} label={`Belum memiliki ${LEGAL_NAME}`} value={(d.legal?.tidak ?? 0) + (d.legal?.belum ?? 0)} icon={ShieldQuestion} to="/admin/ormas?legal_status=belum_milik" tone={(d.legal?.tidak ?? 0) + (d.legal?.belum ?? 0) ? 'text-warn' : 'text-gold'} hint="Status Tidak + status kepemilikan belum dijawab." />
+        <Stat delay={360} label={`${LEGAL_NAME} menunggu verifikasi`} value={d.legal?.perhatian?.menunggu ?? 0} icon={ShieldQuestion} to="/admin/ormas?legal_verif=menunggu" tone={d.legal?.perhatian?.menunggu ? 'text-info' : 'text-gold'} hint={`PDF ${LEGAL_NAME} sudah diunggah, tetapi belum disetujui admin.`} />
+        <Stat delay={380} label={`${LEGAL_NAME} perlu diunggah/diperbaiki`} value={(d.legal?.perhatian?.belum_upload ?? 0) + (d.legal?.perhatian?.perlu_perbaikan ?? 0)} icon={FileWarning} to="/admin/ormas?legal_verif=perlu" tone={(d.legal?.perhatian?.belum_upload ?? 0) + (d.legal?.perhatian?.perlu_perbaikan ?? 0) ? 'text-bad' : 'text-gold'} hint="Status Ya, tetapi PDF belum ada atau diminta perbaikan admin." />
         <Stat delay={400} label="Laporan sudah masuk" value={d.laporan?.sudah_mengirim ?? d.laporan?.dikirim ?? 0} icon={ClipboardList} to="/admin/laporan?status=dikirim" tone="text-ok" hint={`PDF laporan tahunan ${tahunLaporan} yang sudah diterima sistem, baik belum maupun sudah ditinjau admin.`} />
         <Stat delay={440} label="Laporan belum mengirim" value={d.laporan?.belum_mengirim ?? ((d.laporan?.belum ?? 0) + (d.laporan?.draft ?? 0))} icon={FileWarning} to="/admin/laporan?status=belum" tone={(d.laporan?.belum_mengirim ?? 0) ? 'text-warn' : 'text-gold'} hint={`Belum ada PDF laporan tahunan ${tahunLaporan} yang dikirim ormas.`} />
         <Stat delay={480} label="Laporan perlu ditinjau admin" value={d.laporan?.menunggu_verifikasi ?? d.laporan?.dikirim ?? 0} icon={ClipboardList} to="/admin/laporan?status=dikirim" tone="text-info" hint={`PDF laporan tahunan ${tahunLaporan} sudah dikirim ormas; keputusan admin belum ada.`} />
@@ -132,7 +131,7 @@ export function Dashboard() {
             </ol>
           ) : <Empty text="Belum ada data." />}
         </Panel>
-        <Panel title="Perubahan ormas perlu diverifikasi" action={<More to="/admin/ormas" />}>
+        <Panel title="Perubahan ormas perlu diverifikasi" action={<More to="/admin/ormas?status_dokumen=Perlu%20Diverifikasi" />}>
           {d.perlu_verifikasi.length ? (
             <ul className="divide-y divide-line">{d.perlu_verifikasi.map((r: any) => (
               <li key={r.id} className="py-3 first:pt-0"><Link to={`/admin/ormas?detail=${r.id}`} className="block text-sm font-semibold text-ink hover:text-link">{r.nama_ormas}</Link><p className="mt-0.5 text-xs text-muted">{r.kode_ormas} · diperbarui {fmtDate(r.updated_at)}</p></li>))}</ul>
@@ -147,12 +146,12 @@ export function Dashboard() {
               </li>))}</ul>
           ) : <Empty text="Tidak ada dokumen yang kedaluwarsa atau segera berakhir." />}
         </Panel>
-        <Panel title="Legal Standing perlu perhatian" action={<More to="/admin/ormas?legal_status=belum" />}>
+        <Panel title={`${LEGAL_NAME} perlu perhatian`} action={<More to="/admin/ormas?legal_status=belum_milik" />}>
           {d.legal?.items?.length ? (
             <ul className="divide-y divide-line">{d.legal.items.map((r: any) => (
               <li key={r.id} className="py-2.5 first:pt-0"><Link to={`/admin/ormas?detail=${r.id}`} className="block text-sm font-semibold text-ink hover:text-link">{r.nama_ormas}</Link><div className="mt-1 flex flex-wrap items-center justify-between gap-2 text-xs text-muted"><span className="mono">{r.kode_ormas}</span><span className="flex flex-wrap items-center gap-1"><LegalBadge status={r.legal_status} />{r.legal_status === 'ya' && <span className={`chip ${legalVerifikasiLabel(r.status_verifikasi, r.pending_terakhir === 1) === 'Terverifikasi' ? 'text-ok' : 'text-warn'}`}>{legalVerifikasiLabel(r.status_verifikasi, r.pending_terakhir === 1)}</span>}</span></div></li>
             ))}</ul>
-          ) : <Empty text="Semua ormas sudah memiliki Legal Standing." />}
+          ) : <Empty text={`Semua ormas sudah memiliki ${LEGAL_NAME}.`} />}
           <p className="mt-3 border-t border-line pt-2 text-xs text-muted">Kepemilikan — sudah: <b className="text-ok">{d.legal?.ya ?? 0}</b> · tidak: <b className="text-warn">{d.legal?.tidak ?? 0}</b> · belum dijawab: <b className="text-warn">{d.legal?.belum ?? 0}</b><br />Berkas — terverifikasi: <b className="text-ok">{d.legal?.perhatian?.terverifikasi ?? 0}</b> · menunggu: <b className="text-info">{d.legal?.perhatian?.menunggu ?? 0}</b> · belum diunggah: <b className="text-bad">{d.legal?.perhatian?.belum_upload ?? 0}</b> · perlu perbaikan: <b className="text-bad">{d.legal?.perhatian?.perlu_perbaikan ?? 0}</b></p>
         </Panel>
         <Panel title={`Laporan Kegiatan Tahunan ${d.laporan?.tahun ?? ''}`} action={<More to="/admin/laporan" />}>

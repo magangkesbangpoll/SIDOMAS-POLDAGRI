@@ -2,7 +2,7 @@ import React, { useCallback, useEffect, useState } from 'react';
 import { Link, NavLink, useLocation, useNavigate, useSearchParams } from 'react-router-dom';
 import { Building2, ClipboardList, ExternalLink, FileText, KeyRound, LayoutDashboard, LogOut, Moon, Save, Sun } from 'lucide-react';
 import { api } from '../api';
-import { ANGGOTA_KEYS, BerlakuInput, Badge, DOC_TYPES, LEGAL_DOC, ADART, COMPANY_PROFILE, CompanyProfileGuide, CpChecklist, CpStatus, DOKUMENTASI, DokumenStatusBadge, LegalDocField, LegalStatusFields, legalVerifikasiLabel, docAccept, docTypeOk, ErrorBox, KEMANTREN, LinkInputs, Loading, MemberInputs, Modal, Spinner, fmtDate, fmtSize, useFetch, useToast } from '../ui';
+import { ANGGOTA_KEYS, BerlakuInput, Badge, DOC_TYPES, LEGAL_DOC, LEGAL_NAME, ADART, COMPANY_PROFILE, CompanyProfileGuide, CpStatus, DOKUMENTASI, DokumenStatusBadge, LegalDocField, LegalStatusFields, TemplateWajib, legalVerifikasiLabel, docAccept, docTypeOk, ErrorBox, KEMANTREN, LinkInputs, Loading, MemberInputs, Modal, Spinner, fmtDate, fmtSize, useFetch, useToast } from '../ui';
 import { onLive } from '../live';
 import { ChangePassword, PasswordInput, Shell } from './AdminAuth';
 import { ConfirmPasswordStatus, PasswordChecklist, usePasswordForm } from '../password';
@@ -156,7 +156,7 @@ export function PortalHome() {
     const tot = f.anggota_total === '' ? null : +f.anggota_total; const rinci = ['anggota_perempuan', 'anggota_lansia', 'anggota_disabilitas'];
     if (tot == null && rinci.some((k) => f[k] !== '')) return toast('Isi juga jumlah total anggota', false);
     if (tot != null && rinci.some((k) => f[k] !== '' && +f[k] > tot)) return toast('Rincian anggota tidak boleh lebih besar dari jumlah total', false);
-    if (String(f.legal_status ?? '') === 'ya' && !files.legal && !me.docs?.some((d: any) => d.jenis_dokumen === LEGAL_DOC[0])) return toast('PDF Legal Standing wajib diunggah oleh ormas untuk status "Sudah Memiliki".', false);
+    if (String(f.legal_status ?? '') === 'ya' && !files.legal && !me.docs?.some((d: any) => d.jenis_dokumen === LEGAL_DOC[0] || d.jenis_dokumen === 'badan_hukum')) return toast(`PDF ${LEGAL_NAME} wajib diunggah oleh ormas untuk status "Sudah Memiliki".`, false);
     setBusy(true);
     const fd = new FormData(); KEYS.forEach((k) => fd.append(k, String(f[k] ?? ''))); Object.entries(files).forEach(([j, x]) => fd.append(j, x)); if (logo) fd.append('logo', logo); if (rmLogo) fd.append('remove_logo', '1');
     try {
@@ -191,18 +191,18 @@ export function PortalHome() {
           <div id="sec-kontak" className="md:col-span-2 scroll-mt-28" />
           {T('nomor_whatsapp_ketua', 'Nomor telepon pribadi ketua', { type: 'tel', ph: '081234567890', max: 25 })}
           {T('telepon_ormas', 'Nomor telepon resmi ormas', { type: 'tel', ph: '0274 000 0000', max: 25 })}
-          <p className="text-xs text-muted md:col-span-2">Nomor ketua ditampilkan tersamarkan di katalog publik; nomor telepon ormas ditampilkan lengkap.</p>
+          <p className="text-xs text-muted md:col-span-2">Nomor pribadi ketua tidak dipublikasikan di katalog; hanya nomor telepon resmi ormas yang tampil. Admin tetap dapat melihat nomor ketua untuk keperluan verifikasi.</p>
           {T('email_ormas', 'Email ormas (dipakai untuk pemulihan password)', { type: 'email', span: true })}
           <div className="md:col-span-2"><label className="lbl" htmlFor="al">{L('alamat', <>Alamat kantor / sekretariat <span className="font-normal text-muted">(tulis selengkap mungkin, dipakai untuk peta di halaman publik)</span></>)}</label><textarea id="al" rows={2} maxLength={500} className="inp" value={f.alamat ?? ''} disabled={!bisaUbah('alamat')} onChange={(e) => set('alamat', e.target.value)} /></div>
           {H('Jumlah Anggota')}
           <div id="sec-anggota" className="md:col-span-2 scroll-mt-28" />
           <MemberInputs f={f} set={set} bisaUbah={bisaUbah} />
-          {H('Legal Standing')}
+          {H(LEGAL_NAME)}
           <div id="sec-legal" className="md:col-span-2 scroll-mt-28" />
           <LegalStatusFields f={f} set={set} bisaUbah={bisaUbah} statusOf={statusItem} />
           {String(f.legal_status ?? '') === 'ya' && <>
-            {!files.legal && !me.docs?.some((d: any) => d.jenis_dokumen === LEGAL_DOC[0]) && <p className="note-warn md:col-span-2 !text-xs"><b>Sudah Memiliki — Perlu Diunggah.</b> Status kepemilikan tidak menggantikan PDF Legal Standing. Unggah berkas di bawah; setelah itu status menjadi <b>Menunggu Verifikasi</b> sampai admin memeriksanya.</p>}
-            <LegalDocField dokumen={me.docs?.find((d: any) => d.jenis_dokumen === LEGAL_DOC[0])} selected={files.legal} maxMb={maxMb}
+            {!files.legal && !me.docs?.some((d: any) => d.jenis_dokumen === LEGAL_DOC[0] || d.jenis_dokumen === 'badan_hukum') && <p className="note-warn md:col-span-2 !text-xs"><b>Sudah Memiliki — Perlu Diunggah.</b> Status kepemilikan tidak menggantikan PDF {LEGAL_NAME}. Unggah berkas di bawah; setelah itu status menjadi <b>Menunggu Verifikasi</b> sampai admin memeriksanya.</p>}
+            <LegalDocField dokumen={me.docs?.find((d: any) => d.jenis_dokumen === LEGAL_DOC[0] || d.jenis_dokumen === 'badan_hukum')} selected={files.legal} maxMb={maxMb}
               onPick={(x) => setFiles((p: any) => ({ ...p, legal: x }))}
               onRemove={() => setFiles((p: any) => { const n = { ...p }; delete n.legal; return n; })}
               readUrl={(docId) => `/api/portal/files/${docId}`} />
@@ -213,7 +213,7 @@ export function PortalHome() {
           {H(`Dokumen PDF (maks. ${maxMb} MB per file)`)}
           <div id="sec-dokumen" className="md:col-span-2 scroll-mt-28" />
           <div className="grid gap-3 md:col-span-2 md:grid-cols-2">
-            {DOC_TYPES.map(([j, l]) => { const cur = me.docs.find((d: any) => d.jenis_dokumen === j); const bisa = bisaGantiDok(cur); return (
+            {DOC_TYPES.filter(([j]) => j !== 'badan_hukum').map(([j, l]) => { const cur = me.docs.find((d: any) => d.jenis_dokumen === j); const bisa = bisaGantiDok(cur); return (
               <div key={j} className={`drop ${files[j] || cur ? 'drop-on' : ''}`}>
                 <label className="lbl" htmlFor={'f_' + j}>{l} {cur && statusDok(cur)}</label>
                 <input id={'f_' + j} type="file" accept="application/pdf" className="w-full text-xs" disabled={!bisa} onChange={(e) => { pick(j, e.target.files?.[0]); e.target.value = ''; }} />
@@ -224,7 +224,7 @@ export function PortalHome() {
                 {cur && <button type="button" className="mt-1 text-xs font-semibold text-link underline" onClick={() => setView(view?.id === cur.id ? null : cur)}><ExternalLink size={12} className="mr-1 inline" />{view?.id === cur.id ? 'Tutup PDF' : 'Lihat PDF tersimpan'}</button>}
               </div>); })}
           </div>
-          {H('Dokumen Tambahan (opsional)')}
+          {H('Dokumen AD/ART dan Company Profile')}
           <div id="sec-dokumen-tambahan" className="md:col-span-2 scroll-mt-28" />
           <div id="sec-company-profile" className="md:col-span-2 scroll-mt-28" />
         <div className="grid gap-3 md:col-span-2 md:grid-cols-2">
@@ -237,9 +237,9 @@ export function PortalHome() {
               {cur?.status_verifikasi === 'perlu_perbaikan' && cur.catatan && <p className="note-bad mt-1 !text-xs"><b>Perlu perbaikan:</b> {cur.catatan}</p>}
             </div>); })}
         </div>
+        <TemplateWajib />
         <CompanyProfileGuide />
-        <div className="md:col-span-2"><CpStatus cpBagian={f.cp_bagian} hasFile={me.docs.some((d: any) => d.jenis_dokumen === 'company_profile')} /></div>
-        <CpChecklist value={f.cp_bagian ?? ''} onChange={(v) => set('cp_bagian', v)} bisaUbah={bisaUbah} statusOf={statusItem} />
+        <div className="md:col-span-2"><CpStatus hasFile={me.docs.some((d: any) => d.jenis_dokumen === 'company_profile')} /></div>
         {H('Tautan Dokumentasi dan Media Sosial (opsional)')}
           <LinkInputs f={f} set={set} bisaUbah={bisaUbah} />
 
