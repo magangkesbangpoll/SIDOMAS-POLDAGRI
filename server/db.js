@@ -150,10 +150,12 @@ if (/unique\s*\(\s*ormas_id\s*,\s*item_key\s*\)/i.test(ddlLama)) {
 // ---- Revisi Batch 4 (Legal Standing) dan Batch 5 (kontak) ----
 // legal_status: 'ya' (memiliki Legal Standing), 'tidak' (belum memiliki), '' (belum ditentukan).
 // telepon_ormas: nomor kontak resmi organisasi, terpisah dari nomor pribadi ketua (kolom nomor_whatsapp_ketua tetap dipakai untuk ketua).
-for (const c of ['legal_status', 'telepon_ormas'])
+for (const c of ['legal_status', 'telepon_ormas', 'skto_status'])
   if (!cols.includes(c)) db.exec(`alter table ormas add column ${c} text`);
 // Data lama yang sudah punya isian Legal Standing otomatis dianggap "ya"; sisanya dibiarkan belum ditentukan agar admin/ormas yang mengonfirmasi.
 db.exec(`update ormas set legal_status='ya' where coalesce(legal_status,'')='' and (coalesce(legal_jenis,'')!='' or coalesce(nomor_sk,'')!='' or coalesce(legal_tahun,'')!='' or coalesce(legal_berlaku_sd,'')!='')`);
+// SKTO: data lama yang sudah punya isian/dokumen otomatis dianggap "ya" agar perilaku lama tetap aman.
+db.exec(`update ormas set skto_status='ya' where coalesce(skto_status,'')='' and (coalesce(skto_nomor,'')!='' or coalesce(skto_tahun,'')!='' or coalesce(skto_berlaku_sd,'')!='' or exists(select 1 from dokumen_ormas d where d.ormas_id=ormas.id and d.jenis_dokumen='skto'))`);
 
 // ---- Revisi Batch 6 (dashboard ormas): notifikasi untuk ormas ----
 // kategori: Information | Warning | Required Action. 'kunci' mencegah pengingat yang sama dibuat dua kali untuk satu ormas.
@@ -341,7 +343,7 @@ db.exec(`
   create index if not exists idx_pend_item on pendaftaran_item(pendaftaran_id, item_key);
 `);
 // Data lama yang sudah ada sebelum Batch 10 tetap mendapat Tracking ID (kode akses harus dibuat ulang admin).
-const KUNCI_ITEM = ['nama_ormas', 'kategori_nama', 'bentuk', 'bidang_kegiatan', 'kemantren', 'nama_ketua', 'sekretaris', 'bendahara', 'nomor_whatsapp_ketua', 'telepon_ormas', 'email_ormas', 'alamat', 'legal_status', 'legal_jenis', 'nomor_sk', 'legal_tahun', 'legal_berlaku_sd', 'anggota_total', 'anggota_perempuan', 'anggota_lansia', 'anggota_disabilitas', 'link_dokumentasi', 'link_instagram', 'link_youtube', 'link_tiktok', 'cp_bagian'];
+const KUNCI_ITEM = ['nama_ormas', 'kategori_nama', 'bentuk', 'bidang_kegiatan', 'kemantren', 'nama_ketua', 'sekretaris', 'bendahara', 'nomor_whatsapp_ketua', 'telepon_ormas', 'email_ormas', 'alamat', 'legal_status', 'legal_jenis', 'nomor_sk', 'legal_tahun', 'legal_berlaku_sd', 'skto_status', 'skto_nomor', 'skto_tahun', 'skto_berlaku_sd', 'anggota_total', 'anggota_perempuan', 'anggota_lansia', 'anggota_disabilitas', 'link_dokumentasi', 'link_instagram', 'link_youtube', 'link_tiktok', 'cp_bagian'];
 if (getSetting('batch10_tracking_revisi') !== 'done') {
   db.transaction(() => {
     const buat = () => `TRK-${new Date().toISOString().slice(0, 10).replace(/-/g, '')}-${crypto.randomBytes(9).toString('base64url').toUpperCase()}`;
@@ -373,9 +375,10 @@ if (!db.prepare("select 1 from pragma_table_info('laporan_tahunan') where name='
 // Bug lama: normalisasi Legal Standing dipanggil dengan objek satu kolom, sehingga nilai yang
 // sudah disetujui admin dikembalikan ke nilai lama. Perbaikan ini hanya mengisi field resmi yang
 // masih kosong dari item berstatus terverifikasi, lalu membersihkan usulan yang sudah selesai.
-const FIELD_PERUBAHAN = ['nama_ketua', 'sekretaris', 'bendahara', 'nomor_whatsapp_ketua', 'telepon_ormas', 'email_ormas', 'alamat', 'bentuk', 'bidang_kegiatan', 'kemantren', 'legal_status', 'legal_jenis', 'nomor_sk', 'legal_tahun', 'legal_berlaku_sd', 'skto_nomor', 'skto_tahun', 'skto_berlaku_sd', 'anggota_perempuan', 'anggota_lansia', 'anggota_disabilitas', 'anggota_total', 'link_dokumentasi', 'link_instagram', 'link_youtube', 'link_tiktok', 'cp_bagian'];
+const FIELD_PERUBAHAN = ['nama_ketua', 'sekretaris', 'bendahara', 'nomor_whatsapp_ketua', 'telepon_ormas', 'email_ormas', 'alamat', 'bentuk', 'bidang_kegiatan', 'kemantren', 'legal_status', 'legal_jenis', 'nomor_sk', 'legal_tahun', 'legal_berlaku_sd', 'skto_status', 'skto_nomor', 'skto_tahun', 'skto_berlaku_sd', 'anggota_perempuan', 'anggota_lansia', 'anggota_disabilitas', 'anggota_total', 'link_dokumentasi', 'link_instagram', 'link_youtube', 'link_tiktok', 'cp_bagian'];
 const FIELD_INT = ['anggota_perempuan', 'anggota_lansia', 'anggota_disabilitas', 'anggota_total'];
 const FIELD_LEGAL = ['legal_jenis', 'nomor_sk', 'legal_tahun', 'legal_berlaku_sd'];
+const FIELD_SKTO = ['skto_nomor', 'skto_tahun', 'skto_berlaku_sd'];
 
 export function perbaikiItemTerverifikasi() {
   const usulan = db.prepare('select * from perubahan_ormas').all();

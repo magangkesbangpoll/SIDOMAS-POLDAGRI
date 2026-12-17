@@ -23,6 +23,7 @@ export const LEGAL_VERIF = {
   tidak_diperlukan: 'Tidak Diperlukan',
 };
 const LEGAL_FIELDS = ['legal_jenis', 'nomor_sk', 'legal_tahun', 'legal_berlaku_sd'];
+const SKTO_FIELDS = ['skto_nomor', 'skto_tahun', 'skto_berlaku_sd'];
 
 // ---------- Verifikasi independen per dokumen ----------
 // Status tiap berkas TIDAK diturunkan dari status global ormas. Label ini dipakai
@@ -154,6 +155,14 @@ export function normalizeLegal(row, sebelumnya = {}) {
       row[k] = lama == null ? '' : lama;
     }
   }
+  const ss = String(row.skto_status ?? '').trim().toLowerCase();
+  row.skto_status = LEGAL_STATUS.includes(ss) ? ss : '';
+  if (row.skto_status !== 'ya') {
+    for (const k of SKTO_FIELDS) {
+      const lama = sebelumnya[k];
+      row[k] = lama == null ? '' : lama;
+    }
+  }
   return row;
 }
 // Ringkasan untuk dashboard admin: jumlah yang sudah / belum memiliki Legal Standing + daftar yang perlu perhatian.
@@ -183,6 +192,37 @@ export function legalStats() {
         select 1 from dokumen_ormas d where d.ormas_id=o.id and d.jenis_dokumen in ('legal','badan_hukum') and d.pending=0 and d.status_verifikasi='terverifikasi'
           and d.id=(select id from dokumen_ormas x where x.ormas_id=o.id and x.jenis_dokumen in ('legal','badan_hukum') order by case when x.jenis_dokumen='legal' then 0 else 1 end, x.id desc limit 1)
       ) order by (coalesce(o.legal_status,'')='tidak') desc, o.id limit 8`).all(),
+  };
+}
+
+// Ringkasan monitoring SKTO untuk dashboard admin.
+export function sktoStats() {
+  const r = db.prepare(`select coalesce(skto_status,'') s, count(*) c from ormas group by 1`).all();
+  const n = (s) => r.find((x) => x.s === s)?.c || 0;
+  const ya = n('ya'), tidak = n('tidak'), belum = n('');
+  const rows = db.prepare(`select o.id,o.kode_ormas,o.nama_ormas,coalesce(o.skto_status,'') skto_status,o.skto_berlaku_sd,
+      (select status_verifikasi from dokumen_ormas d where d.ormas_id=o.id and d.jenis_dokumen='skto' order by d.id desc limit 1) status_verifikasi,
+      (select pending from dokumen_ormas d where d.ormas_id=o.id and d.jenis_dokumen='skto' order by d.id desc limit 1) pending_terakhir,
+      (select count(*) from dokumen_ormas d where d.ormas_id=o.id and d.jenis_dokumen='skto') jumlah
+    from ormas o`).all();
+  const selesai = (x) => x.status_verifikasi === 'terverifikasi' && x.pending_terakhir === 0;
+  const menunggu = (x) => x.status_verifikasi === 'menunggu' || (x.status_verifikasi == null && x.pending_terakhir === 1);
+  const exp = (x) => expiryInfo({ skto_berlaku_sd: x.skto_berlaku_sd }).skto;
+  const yaRows = rows.filter((x) => x.skto_status === 'ya');
+  const kedaluwarsa = yaRows.filter((x) => exp(x).status === 'kedaluwarsa').length;
+  const segera = yaRows.filter((x) => { const e = exp(x); return e.status === 'segera'; }).length;
+  return {
+    ya, tidak, belum, total: ya + tidak + belum,
+    kedaluwarsa, segera,
+    perhatian: {
+      belum_upload: yaRows.filter((x) => !x.jumlah).length,
+      menunggu: yaRows.filter(menunggu).length,
+      perlu_perbaikan: yaRows.filter((x) => x.status_verifikasi === 'perlu_perbaikan').length,
+      terverifikasi: yaRows.filter(selesai).length,
+    },
+    items: rows.filter((x) => x.skto_status !== 'ya' || !selesai(x) || ['kedaluwarsa', 'segera'].includes(exp(x).status))
+      .sort((a, b) => (a.skto_status === 'tidak' ? 0 : 1) - (b.skto_status === 'tidak' ? 0 : 1))
+      .slice(0, 8),
   };
 }
 

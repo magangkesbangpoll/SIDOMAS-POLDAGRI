@@ -103,7 +103,7 @@ export function PublicLayout() {
       <main className="flex-1"><Outlet /></main>
       <footer id="kontak" className="scroll-mt-24 border-t border-white/10 bg-[#03142b] px-4 py-10 text-center text-xs text-slate-300">
         <p className="text-sm font-extrabold tracking-[.22em] text-[#e3cd9b]">{meta?.app_name || 'SIDOMAS'}</p>
-        <p className="mt-3">{meta?.app_name || 'SIDOMAS'} adalah sistem administrasi dan dokumentasi internal dengan katalog publik. Bukan situs resmi Pemerintah Kota Yogyakarta.</p>
+        <p className="mt-3">{meta?.app_name || 'SIDOMAS'} adalah sistem administrasi dan dokumentasi internal dengan katalog publik.</p>
         <div className="mt-5 flex flex-wrap items-center justify-center gap-x-6 gap-y-2 text-slate-400">
           <span className="inline-flex items-center gap-1.5"><Landmark size={13} /> Pemerintah Kota Yogyakarta</span>
           <span className="inline-flex items-center gap-1.5"><MapPin size={13} /> Bidang Poldagri</span>
@@ -111,7 +111,7 @@ export function PublicLayout() {
           <Link to="/ormas-login" className="hover:text-white">Login Ormas</Link>
           <Link to="/admin/login" className="hover:text-white">Login Admin</Link>
         </div>
-        <p className="mt-4">Dibuat Oleh Muhammad Hilmi Zaidan Rafi - Universitas AMIKOM Yogyakarta.</p>
+        <p className="mt-4">Dibuat Oleh Muhammad Hilmi Zaidan Rafi dan Andika Hendrawan - Universitas AMIKOM Yogyakarta.</p>
       </footer>
     </div>
   );
