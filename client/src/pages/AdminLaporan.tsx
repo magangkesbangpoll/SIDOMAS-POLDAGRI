@@ -24,7 +24,10 @@ export function AdminLaporanPage() {
   const [view, setView] = useState<any>(null);
   const can = (p: string) => me.perms.includes(p);
   const th = d?.tahun || new Date().getFullYear();
-  const tahunList = Array.from({ length: 11 }, (_, i) => th - i);
+  const tahunBerjalan = new Date().getFullYear();
+  const tahunMin = 2025;
+  const tahunMax = Math.max(th, tahunBerjalan);
+  const tahunList = Array.from({ length: tahunMax - tahunMin + 1 }, (_, i) => tahunMax - i).filter((y) => y >= tahunMin);
 
   const kirimRevisi = async () => {
     if (busy || !catatan.trim()) return; setBusy(true);

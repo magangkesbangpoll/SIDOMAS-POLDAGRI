@@ -18,7 +18,7 @@ import { db, DATA_DIR, SECRET, PERMS, getSetting as S, setSetting } from './db.j
 import { driveOn, driveUpload, driveDownload, driveDelete, driveOrganize, driveEnsureFolder, driveDeleteFolder } from './drive.js';
 import { backupDb } from './backup.js';
 import { setupFitur, notify, withExpiry, expiryInfo, dokKedaluwarsa, cekKedaluwarsa } from './fitur.js';
-import { setupBatch, normalizeLegal, legalStats, laporanStats, notifOrmas, cekPengingatOrmas, LEGAL_STATUS, LEGAL_DOC, statusLegal, verifikasiDokumenOf, verifikasiOrmasOf, DOK_VERIF_LABEL } from './batch.js';
+import { setupBatch, normalizeLegal, legalStats, sktoStats, laporanStats, notifOrmas, cekPengingatOrmas, LEGAL_STATUS, LEGAL_DOC, statusLegal, verifikasiDokumenOf, verifikasiOrmasOf, DOK_VERIF_LABEL } from './batch.js';
 import { createHardening, passwordError, PW_MSG, PW_POLICY } from './hardening.js';
 import { setupTracking, cekTracking, terbitkanAkses, siapkanItemPendaftaran, catatRiwayat, statusLabel } from './tracking.js';
 import { catatCatatanAdmin, catatRiwayatDokumen, catatanOf, riwayatDokumenOf, backfillCatatan, setupCatatan, SUMBER_CATATAN } from './catatan.js';
@@ -521,6 +521,24 @@ function listOrmas(q, { pub = false, paginate = true } = {}) {
     else if (q.legal_verif === 'perlu') w.push(`${ya} and (${vJumlah}=0 or ${vStatus}='perlu_perbaikan')`);
     else if (q.legal_verif === 'terverifikasi') w.push(`${ya} and ${vStatus}='terverifikasi' and ${vPending}=0`);
   }
+  // Filter status kepemilikan SKTO (admin).
+  if (!pub && q.skto_status === 'belum_milik') {
+    w.push(`coalesce(o.skto_status,'') in ('','tidak')`);
+  } else if (!pub && ['ya', 'tidak', 'belum'].includes(q.skto_status)) {
+    w.push(`coalesce(o.skto_status,'')=?`); p.push(q.skto_status === 'belum' ? '' : q.skto_status);
+  }
+  // Filter tahap verifikasi PDF SKTO (admin).
+  if (!pub && q.skto_verif) {
+    const vStatus = `(select status_verifikasi from dokumen_ormas d where d.ormas_id=o.id and d.jenis_dokumen='skto' order by d.id desc limit 1)`;
+    const vPending = `(select pending from dokumen_ormas d where d.ormas_id=o.id and d.jenis_dokumen='skto' order by d.id desc limit 1)`;
+    const vJumlah = `(select count(*) from dokumen_ormas d where d.ormas_id=o.id and d.jenis_dokumen='skto')`;
+    const ya = `coalesce(o.skto_status,'')='ya'`;
+    if (q.skto_verif === 'menunggu') w.push(`${ya} and (${vStatus}='menunggu' or (${vStatus} is null and ${vPending}=1))`);
+    else if (q.skto_verif === 'belum_upload') w.push(`${ya} and ${vJumlah}=0`);
+    else if (q.skto_verif === 'perlu_perbaikan') w.push(`${ya} and ${vStatus}='perlu_perbaikan'`);
+    else if (q.skto_verif === 'perlu') w.push(`${ya} and (${vJumlah}=0 or ${vStatus}='perlu_perbaikan')`);
+    else if (q.skto_verif === 'terverifikasi') w.push(`${ya} and ${vStatus}='terverifikasi' and ${vPending}=0`);
+  }
   const where = w.length ? 'where ' + w.join(' and ') : '';
   const order = `order by ${SORTS[q.sort] || 'o.id'} ${q.dir === 'desc' ? 'desc' : 'asc'}, o.id asc`;
   const from = 'from ormas o join kategori k on k.id=o.kategori_id';
@@ -700,14 +718,15 @@ app.post('/api/auth/reset', forgotLimiter, (req, res) => {
 
 // ===== Portal ormas: akun TETAP milik ormas (autentikasi utama) =====
 const portalLimiter = limiter();
-const PORTAL_FIELDS = ['nama_ketua', 'sekretaris', 'bendahara', 'nomor_whatsapp_ketua', 'telepon_ormas', 'email_ormas', 'alamat', 'bentuk', 'bidang_kegiatan', 'kemantren', 'legal_status', 'legal_jenis', 'nomor_sk', 'legal_tahun', 'legal_berlaku_sd', 'skto_nomor', 'skto_tahun', 'skto_berlaku_sd', ...INT_FIELDS, 'link_dokumentasi', 'link_instagram', 'link_youtube', 'link_tiktok', 'cp_bagian'];
+const PORTAL_FIELDS = ['nama_ketua', 'sekretaris', 'bendahara', 'nomor_whatsapp_ketua', 'telepon_ormas', 'email_ormas', 'alamat', 'bentuk', 'bidang_kegiatan', 'kemantren', 'legal_status', 'legal_jenis', 'nomor_sk', 'legal_tahun', 'legal_berlaku_sd', 'skto_status', 'skto_nomor', 'skto_tahun', 'skto_berlaku_sd', ...INT_FIELDS, 'link_dokumentasi', 'link_instagram', 'link_youtube', 'link_tiktok', 'cp_bagian'];
 const PORTAL_LABELS = {
-  nama_ketua: 'Ketua', sekretaris: 'Sekretaris', bendahara: 'Bendahara', nomor_whatsapp_ketua: 'Telepon pribadi ketua', telepon_ormas: 'Telepon ormas', email_ormas: 'Email ormas', alamat: 'Alamat kantor / sekretariat', bentuk: 'Bentuk', bidang_kegiatan: 'Bidang kegiatan', kemantren: 'Kemantren', legal_status: `${DOC_TYPES.legal}: status kepemilikan`, legal_jenis: `${DOC_TYPES.legal}: jenis`, nomor_sk: `${DOC_TYPES.legal}: nomor`, legal_tahun: `${DOC_TYPES.legal}: tahun`, legal_berlaku_sd: `${DOC_TYPES.legal}: berlaku s/d`, skto_nomor: 'SKTO: nomor', skto_tahun: 'SKTO: tahun', skto_berlaku_sd: 'SKTO: berlaku s/d', anggota_total: 'Jumlah total anggota', anggota_perempuan: 'Perempuan', anggota_lansia: 'Lansia', anggota_disabilitas: 'Disabilitas', link_dokumentasi: 'Link dokumentasi', link_instagram: 'Instagram', link_youtube: 'YouTube', link_tiktok: 'TikTok', cp_bagian: 'Bagian Company Profile', logo: 'Logo ormas',
+  nama_ketua: 'Ketua', sekretaris: 'Sekretaris', bendahara: 'Bendahara', nomor_whatsapp_ketua: 'Telepon pribadi ketua', telepon_ormas: 'Telepon ormas', email_ormas: 'Email ormas', alamat: 'Alamat kantor / sekretariat', bentuk: 'Bentuk', bidang_kegiatan: 'Bidang kegiatan', kemantren: 'Kemantren', legal_status: `${DOC_TYPES.legal}: status kepemilikan`, legal_jenis: `${DOC_TYPES.legal}: jenis`, nomor_sk: `${DOC_TYPES.legal}: nomor`, legal_tahun: `${DOC_TYPES.legal}: tahun`, legal_berlaku_sd: `${DOC_TYPES.legal}: berlaku s/d`, skto_status: 'SKTO: status kepemilikan', skto_nomor: 'SKTO: nomor', skto_tahun: 'SKTO: tahun', skto_berlaku_sd: 'SKTO: berlaku s/d', anggota_total: 'Jumlah total anggota', anggota_perempuan: 'Perempuan', anggota_lansia: 'Lansia', anggota_disabilitas: 'Disabilitas', link_dokumentasi: 'Link dokumentasi', link_instagram: 'Instagram', link_youtube: 'YouTube', link_tiktok: 'TikTok', cp_bagian: 'Bagian Company Profile', logo: 'Logo ormas',
 };
 const dokLabel = (j) => DOC_TYPES[j] || 'Dokumen';
 const LEGAL_FIELDS = new Set(['legal_status', 'legal_jenis', 'nomor_sk', 'legal_tahun', 'legal_berlaku_sd']);
+const SKTO_FIELDS = new Set(['skto_status', 'skto_nomor', 'skto_tahun', 'skto_berlaku_sd']);
 const sumberCatatanDokumen = (jenis) => (jenis === LEGAL_DOC || jenis === 'badan_hukum' ? 'legal' : 'dokumen');
-const sumberCatatanItem = (key) => (LEGAL_FIELDS.has(key) ? 'legal' : key === 'cp_bagian' ? 'company_profile' : 'identitas');
+const sumberCatatanItem = (key) => (LEGAL_FIELDS.has(key) ? 'legal' : SKTO_FIELDS.has(key) ? 'dokumen' : key === 'cp_bagian' ? 'company_profile' : 'identitas');
 // Catatan keputusan admin ikut disimpan sebagai riwayat agar terlihat di panel "Riwayat catatan admin".
 const simpanCatatanKeputusan = (ormasId, sumber, judul, isi, oleh, link = null) => {
   const s = SUMBER_CATATAN[sumber];
@@ -851,6 +870,9 @@ app.put('/api/portal/profile', portalAuth(), uploadPending, (req, res) => {
   const adaLegal = docs.some(([j]) => j === LEGAL_DOC) || exDocs.some((d) => d.jenis_dokumen === LEGAL_DOC)
     || !!db.prepare('select 1 from dokumen_ormas where ormas_id=? and jenis_dokumen=? and pending=0').get(o.id, LEGAL_DOC);
   if (vals.legal_status === 'ya' && !adaLegal) return fail(req, res, `PDF ${DOC_TYPES.legal} wajib diunggah oleh ormas untuk status "Sudah Memiliki".`);
+  const adaSkto = docs.some(([j]) => j === 'skto') || exDocs.some((d) => d.jenis_dokumen === 'skto')
+    || !!db.prepare('select 1 from dokumen_ormas where ormas_id=? and jenis_dokumen=? and pending=0').get(o.id, 'skto');
+  if (vals.skto_status === 'ya' && !adaSkto) return fail(req, res, 'PDF SKTO wajib diunggah oleh ormas untuk status "Sudah Memiliki".');
   const wantRemove = b.remove_logo === '1' && !logo && !!o.logo_key;
   const gantiLogo = !!logo || wantRemove;
   if (gantiLogo && itemOf('logo')?.status === 'menunggu') return fail(req, res, 'Perubahan logo masih menunggu verifikasi admin.');
@@ -986,14 +1008,15 @@ app.get('/api/admin/dashboard', auth('view_ormas'), (req, res) => {
     // Dokumen kedaluwarsa dihitung dari tanggal "Berlaku s/d" SKTO dan legal standing (bukan dari status manual)
     dok_kedaluwarsa: { sudah: dk.sudah, segera: dk.segera, tidak_terbaca: dk.tidak_terbaca.length, items: dk.items.slice(0, 6) },
     legal: legalStats(),     // Batch 4: jumlah ormas yang sudah / belum memiliki Legal Standing
+    skto: sktoStats(),       // Monitoring kepemilikan dan masa berlaku SKTO
     laporan: laporanStats(), // Batch 7: kemajuan Laporan Kegiatan Tahunan tahun berjalan
     last_update: db.prepare('select max(updated_at) m from ormas').get().m,
   });
 });
 
 // --- Data ormas ---
-const TEXT_FIELDS = { nama_ketua: 150, sekretaris: 150, bendahara: 150, nomor_whatsapp_ketua: 25, telepon_ormas: 25, email_ormas: 120, alamat: 500, bentuk: 100, bidang_kegiatan: 300, legal_status: 10, legal_jenis: 100, nomor_sk: 100, legal_tahun: 4, legal_berlaku_sd: 50, skto_nomor: 100, skto_tahun: 4, skto_berlaku_sd: 50, validasi: 100, catatan_verifikasi: 1000, link_dokumentasi: 500, link_instagram: 200, link_youtube: 200, link_tiktok: 200, cp_bagian: 200 };
-const KEEP_IF_MISSING = ['legal_status', 'telepon_ormas']; // jika klien lama tidak mengirim kolom ini, nilai tersimpan tidak terhapus
+const TEXT_FIELDS = { nama_ketua: 150, sekretaris: 150, bendahara: 150, nomor_whatsapp_ketua: 25, telepon_ormas: 25, email_ormas: 120, alamat: 500, bentuk: 100, bidang_kegiatan: 300, legal_status: 10, legal_jenis: 100, nomor_sk: 100, legal_tahun: 4, legal_berlaku_sd: 50, skto_status: 10, skto_nomor: 100, skto_tahun: 4, skto_berlaku_sd: 50, validasi: 100, catatan_verifikasi: 1000, link_dokumentasi: 500, link_instagram: 200, link_youtube: 200, link_tiktok: 200, cp_bagian: 200 };
+const KEEP_IF_MISSING = ['legal_status', 'telepon_ormas', 'skto_status']; // jika klien lama tidak mengirim kolom ini, nilai tersimpan tidak terhapus
 function validateOrmas(b) {
   const nama = String(b.nama_ormas || '').trim();
   if (!nama) return 'Nama ormas wajib diisi';
@@ -1004,6 +1027,7 @@ function validateOrmas(b) {
   if (wa && !/^\+?[0-9][0-9\s-]{7,19}$/.test(wa)) return 'Nomor telepon ketua tidak valid (contoh: 081234567890 atau +6281234567890)';
   if (tp && !/^\+?[0-9][0-9\s-]{7,19}$/.test(tp)) return 'Nomor telepon ormas tidak valid (contoh: 0274512345 atau 081234567890)';
   if (b.legal_status && !LEGAL_STATUS.includes(String(b.legal_status).trim().toLowerCase())) return `Status ${DOC_TYPES.legal} harus YA atau TIDAK`;
+  if (b.skto_status && !LEGAL_STATUS.includes(String(b.skto_status).trim().toLowerCase())) return 'Status SKTO harus YA atau TIDAK';
   if (em && !/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(em)) return 'Email ormas tidak valid';
   for (const k of ['legal_tahun', 'skto_tahun']) if (b[k] && !/^(19|20)\d{2}$/.test(String(b[k]).trim())) return 'Tahun harus 4 digit (contoh: 2021)';
   if (b.kemantren && !KEMANTREN.includes(b.kemantren)) return 'Kemantren tidak valid';
@@ -1180,10 +1204,11 @@ app.post('/api/public/daftar', daftarLimiter, uploadPending, (req, res) => {
   const kid = db.prepare('select id from kategori order by urutan,id').get()?.id;
   const b = { ...req.body, kategori_id: kid };
   const logo = req.files?.logo?.[0];
-  // Pendaftar tidak mengunggah SKTO. Salinan Badan Hukum (PDF legal) hanya disimpan bila
-  // status kepemilikan "ya"; selain itu berkas diabaikan agar tidak dianggap dokumen legal.
+  // Salinan Badan Hukum (PDF legal) dan SKTO hanya disimpan bila status kepemilikan "ya";
+  // selain itu berkas diabaikan agar tidak dianggap dokumen resmi.
   const legalYa = String(b.legal_status ?? '').trim().toLowerCase() === 'ya';
-  const docs = uploadedDocs(req).filter(([j]) => j !== 'skto' && (j !== LEGAL_DOC || legalYa));
+  const sktoYa = String(b.skto_status ?? '').trim().toLowerCase() === 'ya';
+  const docs = uploadedDocs(req).filter(([j]) => (j !== 'skto' || sktoYa) && (j !== LEGAL_DOC || legalYa));
   const kat = String(b.kategori_nama || '').trim().replace(/\s+/g, ' ');
   // Ketentuan pendaftaran: logo PNG/JPG/JPEG maks. 1 MB, kolom wajib terisi, AD/ART + Company Profile,
   // serta tiga dokumen inti: SK Pengurusan, Surat Keterangan Domisili, dan Program Kerja.
@@ -1194,6 +1219,7 @@ app.post('/api/public/daftar', daftarLimiter, uploadPending, (req, res) => {
       : !docs.some(([j]) => j === 'company_profile') ? 'Company Profile wajib diunggah'
         : kurang.length ? `Dokumen wajib belum diunggah: ${kurang.join(', ')}`
           : legalYa && !docs.some(([j]) => j === LEGAL_DOC) ? `${DOC_TYPES.legal} wajib diunggah karena status "Ya, sudah memiliki"`
+            : sktoYa && !docs.some(([j]) => j === 'skto') ? 'PDF SKTO wajib diunggah karena status "Ya, sudah memiliki"'
             : null;
   if (err0) return fail(req, res, err0);
   const err = !kid ? 'Sistem belum siap menerima pendaftaran' : !kat || kat.length > 100 ? 'Kategori wajib diisi (maks. 100 karakter)'
@@ -1214,7 +1240,7 @@ app.post('/api/public/daftar', daftarLimiter, uploadPending, (req, res) => {
     siapkanItemPendaftaran(pid, { ...data, nama_ormas: nama, kategori_nama: kat }, docs.map(([j]) => j), logo?.filename || null);
     catatRiwayat(pid, 'tindaklanjuti', 'Pendaftaran dikirim', null, 'ormas');
   })();
-  const buang = [...(req.files?.skto || []), ...(legalYa ? [] : (req.files?.legal || []))];
+  const buang = [...(sktoYa ? [] : (req.files?.skto || [])), ...(legalYa ? [] : (req.files?.legal || []))];
   buang.forEach((f) => fs.rm(f.path, { force: true }, () => {}));
   notify({ jenis: 'admin', judul: `Pendaftaran ormas baru: ${nama}`, pesan: 'Ada ormas baru yang mendaftar. TINDAK LANJUTI!' });
   liveBroadcast(); // rute /public tidak memicu sinyal otomatis

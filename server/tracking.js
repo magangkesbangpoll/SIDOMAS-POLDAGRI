@@ -17,6 +17,7 @@ export const TRACK_LABELS = {
   kemantren: 'Kemantren', nama_ketua: 'Nama ketua', sekretaris: 'Sekretaris', bendahara: 'Bendahara',
   nomor_whatsapp_ketua: 'Telepon ketua', telepon_ormas: 'Telepon ormas', email_ormas: 'Email ormas', alamat: 'Alamat kantor',
   legal_status: 'Salinan Badan Hukum / Legal Standing', legal_jenis: 'Jenis legalitas', nomor_sk: 'Nomor SK', legal_tahun: 'Tahun legalitas', legal_berlaku_sd: 'Legal berlaku s/d',
+  skto_status: 'Status kepemilikan SKTO', skto_nomor: 'Nomor SKTO', skto_tahun: 'Tahun SKTO', skto_berlaku_sd: 'SKTO berlaku s/d',
   anggota_total: 'Total anggota', anggota_perempuan: 'Anggota perempuan', anggota_lansia: 'Anggota lansia', anggota_disabilitas: 'Anggota disabilitas',
   link_dokumentasi: 'Link dokumentasi', link_instagram: 'Instagram', link_youtube: 'YouTube', link_tiktok: 'TikTok', cp_bagian: 'Isian Company Profile',
 };

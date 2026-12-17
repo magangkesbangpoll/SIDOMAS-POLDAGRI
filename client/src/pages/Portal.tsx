@@ -2,7 +2,7 @@ import React, { useCallback, useEffect, useState } from 'react';
 import { Link, NavLink, useLocation, useNavigate, useSearchParams } from 'react-router-dom';
 import { Building2, ClipboardList, ExternalLink, FileText, KeyRound, LayoutDashboard, LogOut, Moon, Save, Sun } from 'lucide-react';
 import { api } from '../api';
-import { ANGGOTA_KEYS, BerlakuInput, Badge, DOC_TYPES, LEGAL_DOC, LEGAL_NAME, ADART, COMPANY_PROFILE, CompanyProfileGuide, CpStatus, DOKUMENTASI, DokumenStatusBadge, LegalDocField, LegalStatusFields, TemplateWajib, legalVerifikasiLabel, docAccept, docTypeOk, ErrorBox, KEMANTREN, LinkInputs, Loading, MemberInputs, Modal, Spinner, fmtDate, fmtSize, useFetch, useToast } from '../ui';
+import { ANGGOTA_KEYS, BerlakuInput, Badge, DOC_TYPES, LEGAL_DOC, LEGAL_NAME, ADART, COMPANY_PROFILE, CompanyProfileGuide, CpStatus, DOKUMENTASI, DokumenStatusBadge, LegalDocField, LegalStatusFields, SktoStatusFields, TemplateWajib, legalVerifikasiLabel, docAccept, docTypeOk, ErrorBox, KEMANTREN, LinkInputs, Loading, MemberInputs, Modal, Spinner, fmtDate, fmtSize, useFetch, useToast } from '../ui';
 import { onLive } from '../live';
 import { ChangePassword, PasswordInput, Shell } from './AdminAuth';
 import { ConfirmPasswordStatus, PasswordChecklist, usePasswordForm } from '../password';
@@ -62,7 +62,7 @@ export function PortalReset() {
   );
 }
 
-const KEYS = ['bentuk', 'bidang_kegiatan', 'kemantren', 'nama_ketua', 'sekretaris', 'bendahara', 'nomor_whatsapp_ketua', 'telepon_ormas', 'email_ormas', 'alamat', 'legal_status', 'legal_jenis', 'nomor_sk', 'legal_tahun', 'legal_berlaku_sd', 'skto_nomor', 'skto_tahun', 'skto_berlaku_sd', ...ANGGOTA_KEYS, 'link_dokumentasi', 'link_instagram', 'link_youtube', 'link_tiktok', 'cp_bagian'];
+const KEYS = ['bentuk', 'bidang_kegiatan', 'kemantren', 'nama_ketua', 'sekretaris', 'bendahara', 'nomor_whatsapp_ketua', 'telepon_ormas', 'email_ormas', 'alamat', 'legal_status', 'legal_jenis', 'nomor_sk', 'legal_tahun', 'legal_berlaku_sd', 'skto_status', 'skto_nomor', 'skto_tahun', 'skto_berlaku_sd', ...ANGGOTA_KEYS, 'link_dokumentasi', 'link_instagram', 'link_youtube', 'link_tiktok', 'cp_bagian'];
 
 // Sesi portal memakai cookie httpOnly; halaman baru memakai hook yang sama dengan halaman form.
 export function usePortalAuth() {
@@ -209,7 +209,8 @@ export function PortalHome() {
           </>}
           {H('SKTO')}
           <div id="sec-skto" className="md:col-span-2 scroll-mt-28" />
-          {T('skto_nomor', 'Nomor')}{T('skto_tahun', 'Tahun', { max: 4, ph: '2024' })}<BerlakuInput id="skto_berlaku_sd" label="Berlaku s/d" value={f.skto_berlaku_sd ?? ''} onChange={(v) => set('skto_berlaku_sd', v)} bisaUbah={bisaUbah} status={statusItem('skto_berlaku_sd')} />
+          <SktoStatusFields f={f} set={set} bisaUbah={bisaUbah} statusOf={statusItem} />
+          {String(f.skto_status ?? '').trim().toLowerCase() === 'ya' && !files.skto && !me.docs?.some((d: any) => d.jenis_dokumen === 'skto') && <p className="note-warn md:col-span-2 !text-xs"><b>Sudah Memiliki — Perlu Diunggah.</b> Unggah PDF SKTO di bagian dokumen di bawah; setelah itu status menjadi <b>Menunggu Verifikasi</b> sampai admin memeriksanya.</p>}
           {H(`Dokumen PDF (maks. ${maxMb} MB per file)`)}
           <div id="sec-dokumen" className="md:col-span-2 scroll-mt-28" />
           <div className="grid gap-3 md:col-span-2 md:grid-cols-2">

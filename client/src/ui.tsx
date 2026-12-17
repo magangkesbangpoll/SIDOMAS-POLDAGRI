@@ -324,7 +324,7 @@ export function CpStatus({ hasFile }: { cpBagian?: string; hasFile: boolean }) {
 }
 
 // ---------- Batch 4: status kepemilikan Legal Standing ----------
-export const LEGAL_STATUS: [string, string][] = [['', 'Belum ditentukan'], ['ya', 'Ya, sudah memiliki'], ['tidak', 'Tidak memiliki']];
+export const LEGAL_STATUS: [string, string][] = [['', '--SILAHKAN DIPILIH UNTUK STATUS SALINAN BADAN HUKUM/LEGAL STANDING--'], ['ya', 'Ya, sudah memiliki'], ['tidak', 'Tidak memiliki']];
 const LEGAL_DOC_KEYS = ['legal_jenis', 'nomor_sk', 'legal_tahun', 'legal_berlaku_sd'];
 export const legalLabel = (s?: string) => LEGAL_STATUS.find(([k]) => k === String(s ?? '').trim().toLowerCase())?.[1] || 'Belum ditentukan';
 export function LegalBadge({ status }: { status?: string }) {
@@ -340,9 +340,9 @@ export function LegalStatusFields({ f, set, bisaUbah = () => true, statusOf = ()
   return (
     <div className="col-span-full grid gap-3">
       <div>
-        <label className="lbl" htmlFor="legal_status">Apakah sudah memiliki {LEGAL_NAME}?{statusOf('legal_status')}</label>
-        <select id="legal_status" className="inp" required value={s} disabled={!bisaUbah('legal_status')} onChange={(e) => choose(e.target.value)}>
-          {LEGAL_STATUS.map(([v, l]) => <option key={v} value={v}>{l}</option>)}
+        <label className="lbl" htmlFor="legal_status">Apakah sudah memiliki Salinan Badan Hukum / Legal Standing (AHU/SKT)?{statusOf('legal_status')}</label>
+        <select id="legal_status" className={`inp ${!s ? 'text-muted' : ''}`} required value={s} disabled={!bisaUbah('legal_status')} onChange={(e) => choose(e.target.value)}>
+          {LEGAL_STATUS.map(([v, l]) => <option key={v} value={v} disabled={v === ''} className={v === '' ? 'text-muted' : ''}>{l}</option>)}
         </select>
         {s === 'tidak' && <p className="note-warn mt-2 !text-xs"><b>Anda Tidak Bisa Mengisi Karena Tidak Memiliki {LEGAL_NAME}.</b> Status ini tetap tersimpan di database dan dapat dilihat admin. Field dokumen disembunyikan; data lama tidak dihapus, tetapi status <b>Belum Memiliki</b> belum dihitung lengkap pada persentase profil.</p>}
         {s === '' && <p className="note-info mt-2 !text-xs">Pilih <b>Ya</b> jika ormas memiliki {LEGAL_NAME}, atau <b>Tidak memiliki</b> jika memang belum memilikinya. Jawaban tetap tersimpan walau field dokumen tidak diisi.</p>}
@@ -356,6 +356,38 @@ export function LegalStatusFields({ f, set, bisaUbah = () => true, statusOf = ()
           <div className="flex min-w-0 flex-col"><label className="lbl min-h-[2.75rem]" htmlFor="nomor_sk">Nomor {LEGAL_NAME}{statusOf('nomor_sk')}</label><input id="nomor_sk" className="inp" maxLength={100} placeholder="Nomor dokumen / SK" value={f.nomor_sk ?? ''} disabled={!bisaUbah('nomor_sk')} onChange={(e) => set('nomor_sk', e.target.value)} /></div>
           <div className="flex min-w-0 flex-col"><label className="lbl min-h-[2.75rem]" htmlFor="legal_tahun">Tahun{statusOf('legal_tahun')}</label><input id="legal_tahun" className="inp" inputMode="numeric" maxLength={4} placeholder="2021" value={f.legal_tahun ?? ''} disabled={!bisaUbah('legal_tahun')} onChange={(e) => set('legal_tahun', e.target.value.replace(/\D/g, '').slice(0, 4))} /></div>
           <div className="flex min-w-0 flex-col"><BerlakuInput id="legal_berlaku_sd" label="Berlaku Sampai" labelClass="min-h-[2.75rem]" value={f.legal_berlaku_sd ?? ''} onChange={(v) => set('legal_berlaku_sd', v)} bisaUbah={bisaUbah} status={statusOf('legal_berlaku_sd')} /></div>
+        </div>
+      )}
+    </div>
+  );
+}
+
+// ---------- SKTO: status kepemilikan (mirip Legal Standing) ----------
+export const SKTO_STATUS: [string, string][] = [['', '--SILAHKAN DI PILIH UNTUK STATUS SKTO--'], ['ya', 'Ya, sudah memiliki'], ['tidak', 'Tidak memiliki']];
+const SKTO_FIELDS = ['skto_nomor', 'skto_tahun', 'skto_berlaku_sd'];
+export const sktoLabel = (s?: string) => SKTO_STATUS.find(([k]) => k === String(s ?? '').trim().toLowerCase())?.[1] || 'Belum ditentukan';
+export function SktoBadge({ status }: { status?: string }) {
+  const v = String(status ?? '').trim().toLowerCase();
+  return <span className={`chip chip-dot ${v === 'ya' ? 'text-ok' : v === 'tidak' ? 'text-warn' : 'text-muted'}`}>{sktoLabel(v)}</span>;
+}
+export function SktoStatusFields({ f, set, bisaUbah = () => true, statusOf = () => null }: { f: any; set: (k: string, v: any) => void; bisaUbah?: (k: string) => boolean; statusOf?: (k: string) => any }) {
+  const s = String(f.skto_status ?? '').trim().toLowerCase();
+  const choose = (v: string) => { set('skto_status', v); if (v !== 'ya') SKTO_FIELDS.forEach((k) => set(k, '')); };
+  return (
+    <div className="col-span-full grid gap-3">
+      <div>
+        <label className="lbl" htmlFor="skto_status">Apakah sudah memiliki SKTO?{statusOf('skto_status')}</label>
+        <select id="skto_status" className={`inp ${!s ? 'text-muted' : ''}`} required value={s} disabled={!bisaUbah('skto_status')} onChange={(e) => choose(e.target.value)}>
+          {SKTO_STATUS.map(([v, l]) => <option key={v} value={v} disabled={v === ''} className={v === '' ? 'text-muted' : ''}>{l}</option>)}
+        </select>
+        {s === 'tidak' && <p className="note-warn mt-2 !text-xs"><b>Anda Tidak Bisa Mengisi Karena Tidak Memiliki SKTO.</b> Status ini tetap tersimpan di database dan dapat dilihat admin. Field dokumen disembunyikan; data lama tidak dihapus, tetapi status <b>Belum Memiliki</b> belum dihitung lengkap pada persentase profil.</p>}
+        {s === '' && <p className="note-info mt-2 !text-xs">Pilih <b>Ya</b> jika ormas memiliki SKTO, atau <b>Tidak memiliki</b> jika memang belum memilikinya.</p>}
+      </div>
+      {s === 'ya' && (
+        <div className="grid items-end gap-3 sm:grid-cols-2 lg:grid-cols-3">
+          <div className="flex min-w-0 flex-col"><label className="lbl min-h-[2.75rem]" htmlFor="skto_nomor">Nomor SKTO{statusOf('skto_nomor')}</label><input id="skto_nomor" className="inp" maxLength={100} placeholder="Nomor SKTO" value={f.skto_nomor ?? ''} disabled={!bisaUbah('skto_nomor')} onChange={(e) => set('skto_nomor', e.target.value)} /></div>
+          <div className="flex min-w-0 flex-col"><label className="lbl min-h-[2.75rem]" htmlFor="skto_tahun">Tahun{statusOf('skto_tahun')}</label><input id="skto_tahun" className="inp" inputMode="numeric" maxLength={4} placeholder="2024" value={f.skto_tahun ?? ''} disabled={!bisaUbah('skto_tahun')} onChange={(e) => set('skto_tahun', e.target.value.replace(/\D/g, '').slice(0, 4))} /></div>
+          <div className="flex min-w-0 flex-col"><BerlakuInput id="skto_berlaku_sd" label="Berlaku s/d" labelClass="min-h-[2.75rem]" value={f.skto_berlaku_sd ?? ''} onChange={(v) => set('skto_berlaku_sd', v)} bisaUbah={bisaUbah} status={statusOf('skto_berlaku_sd')} /></div>
         </div>
       )}
     </div>
