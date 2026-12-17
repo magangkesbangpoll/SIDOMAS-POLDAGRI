@@ -2,24 +2,24 @@ import React, { useEffect, useState } from 'react';
 import { Link, useSearchParams } from 'react-router-dom';
 import { Building2, ChevronDown, ChevronUp, Copy, Download, ExternalLink, Eye, FileText, KeyRound, TriangleAlert, Pencil, Plus, Search, Trash2, X } from 'lucide-react';
 import { api } from '../api';
-import { ANGGOTA_KEYS, BerlakuInput, Badge, Confirm, DOC_STATUS, DOC_TYPES, LEGAL_DOC, LEGAL_NAME, ADART, COMPANY_PROFILE, CompanyProfileGuide, CpStatus, DOKUMENTASI, DokumenStatusBadge, LegalBadge, LegalDocField, LegalStatusFields, TemplateWajib, labelVerifikasiDokumen, legalVerifikasiLabel, docAccept, docTypeOk, ExpBadge, InstagramIcon, KEMANTREN, LinkInputs, MemberInputs, VALIDASI, nf, rincian, tglIndo, Empty, ErrorBox, Modal, Pager, Skeleton, Spinner, fmtDate, fmtSize, qs, useDebounced, useFetch, useToast, WorkProgress } from '../ui';
+import { ANGGOTA_KEYS, BerlakuInput, Badge, Confirm, DOC_STATUS, DOC_TYPES, LEGAL_DOC, LEGAL_NAME, ADART, COMPANY_PROFILE, CompanyProfileGuide, CpStatus, DOKUMENTASI, DokumenStatusBadge, LegalBadge, LegalDocField, LegalStatusFields, SktoStatusFields, TemplateWajib, labelVerifikasiDokumen, legalVerifikasiLabel, docAccept, docTypeOk, ExpBadge, InstagramIcon, KEMANTREN, LinkInputs, MemberInputs, VALIDASI, nf, rincian, tglIndo, Empty, ErrorBox, Modal, Pager, Skeleton, Spinner, fmtDate, fmtSize, qs, useDebounced, useFetch, useToast, WorkProgress } from '../ui';
 import { useAuth } from './Admin';
 
 export function OrmasPage() {
   const me = useAuth(); const toast = useToast();
-  const [q, setQ] = useState(''); const [kat, setKat] = useState(''); const [sd, setSd] = useState(''); const [legal, setLegal] = useState(''); const [lv, setLv] = useState(''); const [sort, setSort] = useState('kode'); const [dir, setDir] = useState('asc'); const [page, setPage] = useState(1);
+  const [q, setQ] = useState(''); const [kat, setKat] = useState(''); const [sd, setSd] = useState(''); const [legal, setLegal] = useState(''); const [lv, setLv] = useState(''); const [skto, setSkto] = useState(''); const [sv, setSv] = useState(''); const [sort, setSort] = useState('kode'); const [dir, setDir] = useState('asc'); const [page, setPage] = useState(1);
   const [form, setForm] = useState<any>(null); const [detail, setDetail] = useState<number | null>(null); const [del, setDel] = useState<any>(null); const [newAcc, setNewAcc] = useState<any>(null);
-  const dq = useDebounced(q); useEffect(() => setPage(1), [dq, kat, sd, legal, lv]);
+  const dq = useDebounced(q); useEffect(() => setPage(1), [dq, kat, sd, legal, lv, skto, sv]);
   const [sp, setSp] = useSearchParams();
   useEffect(() => { // parameter dari dashboard, notifikasi, dan pencarian di header
-    const d = +(sp.get('detail') || 0), cari = sp.get('q'), baru = sp.get('tambah') === '1', lg = sp.get('legal_status'), sdp = sp.get('status_dokumen'), lvp = sp.get('legal_verif');
-    if (!d && cari == null && !baru && !lg && !sdp && !lvp) return;
-    if (d) setDetail(d); if (cari != null) setQ(cari); if (lg) setLegal(lg); if (sdp) setSd(sdp); if (lvp) setLv(lvp); if (baru && me.perms.includes('manage_ormas')) setForm({});
+    const d = +(sp.get('detail') || 0), cari = sp.get('q'), baru = sp.get('tambah') === '1', lg = sp.get('legal_status'), sdp = sp.get('status_dokumen'), lvp = sp.get('legal_verif'), sk = sp.get('skto_status'), svp = sp.get('skto_verif');
+    if (!d && cari == null && !baru && !lg && !sdp && !lvp && !sk && !svp) return;
+    if (d) setDetail(d); if (cari != null) setQ(cari); if (lg) setLegal(lg); if (sdp) setSd(sdp); if (lvp) setLv(lvp); if (sk) setSkto(sk); if (svp) setSv(svp); if (baru && me.perms.includes('manage_ormas')) setForm({});
     setSp({}, { replace: true });
   }, [sp]);
   const { data: exp } = useFetch<any>('/admin/kedaluwarsa?hari=90');
   const { data: meta } = useFetch<any>('/public/meta');
-  const query = qs({ q: dq, kategori_id: kat, status_dokumen: sd, legal_status: legal, legal_verif: lv, sort, dir, page, pageSize: 10 });
+  const query = qs({ q: dq, kategori_id: kat, status_dokumen: sd, legal_status: legal, legal_verif: lv, skto_status: skto, skto_verif: sv, sort, dir, page, pageSize: 10 });
   const { data, loading, error, reload } = useFetch<any>('/admin/ormas?' + query);
   const can = (p: string) => me.perms.includes(p);
   const th = (key: string, label: string) => <th className={`th cursor-pointer select-none transition-colors hover:text-ink ${sort === key ? '!text-ink' : ''}`} aria-sort={sort === key ? (dir === 'asc' ? 'ascending' : 'descending') : undefined} onClick={() => { if (sort === key) setDir(dir === 'asc' ? 'desc' : 'asc'); else { setSort(key); setDir('asc'); } }}><span className="inline-flex items-center gap-1">{label}{sort === key && (dir === 'asc' ? <ChevronUp size={12} /> : <ChevronDown size={12} />)}</span></th>;
@@ -27,14 +27,16 @@ export function OrmasPage() {
   return (
     <div className="stagger space-y-4">
       <div className="flex flex-wrap items-end justify-between gap-3"><div><p className="eyebrow">Direktori internal</p><h1 className="page-title">Data Ormas</h1>{data && <p className="page-sub">{data.total} ormas sesuai filter saat ini</p>}</div>
-        <div className="flex flex-wrap gap-2">{can('export') && <a className="btn-o" href={`/api/admin/export/ormas?${qs({ q: dq, kategori_id: kat, status_dokumen: sd, legal_status: legal, legal_verif: lv })}`}><Download size={16} /> Ekspor Excel</a>}{can('manage_ormas') && <button className="btn-p" onClick={() => setForm({})}><Plus size={16} /> Tambah Ormas</button>}</div></div>
+        <div className="flex flex-wrap gap-2">{can('export') && <a className="btn-o" href={`/api/admin/export/ormas?${qs({ q: dq, kategori_id: kat, status_dokumen: sd, legal_status: legal, legal_verif: lv, skto_status: skto, skto_verif: sv })}`}><Download size={16} /> Ekspor Excel</a>}{can('manage_ormas') && <button className="btn-p" onClick={() => setForm({})}><Plus size={16} /> Tambah Ormas</button>}</div></div>
       {exp && (exp.sudah > 0 || exp.segera > 0) && <div className="note-warn flex flex-wrap items-center justify-between gap-2"><span className="flex items-center gap-2"><TriangleAlert size={18} className="shrink-0 text-warn" /><span>{exp.sudah > 0 && <b>{exp.sudah} dokumen sudah kedaluwarsa. </b>}{exp.segera > 0 && <>{exp.segera} dokumen akan berakhir dalam 90 hari. </>}Perhatikan label pada kolom Masa Berlaku.</span></span><Link className="txt-link" to="/admin/kedaluwarsa">Lihat daftar</Link></div>}
-      <div className="card grid gap-3 p-3 md:grid-cols-6">
+      <div className="card grid gap-3 p-3 md:grid-cols-4 xl:grid-cols-8">
         <div className="relative md:col-span-2"><Search size={16} className="pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 text-muted" /><input className="inp pl-9" placeholder="Cari nama, ID, pengurus, atau nomor legal" aria-label="Cari" value={q} onChange={(e) => setQ(e.target.value)} /></div>
         <select className="inp" aria-label="Kategori" value={kat} onChange={(e) => setKat(e.target.value)}><option value="">Semua kategori</option>{meta?.categories.map((c: any) => <option key={c.id} value={c.id}>{c.nama_kategori}</option>)}</select>
         <select className="inp" aria-label="Status dokumen" value={sd} onChange={(e) => setSd(e.target.value)}><option value="">Semua status dokumen</option>{DOC_STATUS.map((s) => <option key={s}>{s}</option>)}</select>
         <select className="inp" aria-label={`Status ${LEGAL_NAME}`} value={legal} onChange={(e) => setLegal(e.target.value)}><option value="">Semua {LEGAL_NAME}</option><option value="ya">Sudah memiliki</option><option value="tidak">Tidak memiliki</option><option value="belum">Belum dijawab</option><option value="belum_milik">Belum memiliki / belum dijawab</option></select>
         <select className="inp" aria-label={`Verifikasi ${LEGAL_NAME}`} value={lv} onChange={(e) => setLv(e.target.value)}><option value="">Semua verifikasi legal</option><option value="menunggu">Menunggu verifikasi</option><option value="belum_upload">Belum diunggah</option><option value="perlu_perbaikan">Perlu perbaikan</option><option value="perlu">Belum diunggah / perlu perbaikan</option><option value="terverifikasi">Terverifikasi</option></select>
+        <select className="inp" aria-label="Status SKTO" value={skto} onChange={(e) => setSkto(e.target.value)}><option value="">Semua status SKTO</option><option value="ya">SKTO sudah dimiliki</option><option value="tidak">SKTO tidak dimiliki</option><option value="belum">SKTO belum dijawab</option><option value="belum_milik">SKTO belum dimiliki / belum dijawab</option></select>
+        <select className="inp" aria-label="Verifikasi SKTO" value={sv} onChange={(e) => setSv(e.target.value)}><option value="">Semua verifikasi SKTO</option><option value="menunggu">SKTO menunggu verifikasi</option><option value="belum_upload">SKTO belum diunggah</option><option value="perlu_perbaikan">SKTO perlu perbaikan</option><option value="perlu">SKTO belum diunggah / perlu perbaikan</option><option value="terverifikasi">SKTO terverifikasi</option></select>
         {/* Di ponsel kepala tabel disembunyikan, jadi pengurutan dipilih di sini */}
         <select className="inp md:hidden" aria-label="Urutkan" value={`${sort}:${dir}`} onChange={(e) => { const [k, d] = e.target.value.split(':'); setSort(k); setDir(d); }}>
           {[['kode', 'ID Ormas'], ['nama', 'Nama'], ['kategori', 'Kategori'], ['ketua', 'Ketua'], ['sk', LEGAL_NAME], ['status', 'Status dokumen']].flatMap(([k, l]) => [<option key={k + 'a'} value={`${k}:asc`}>Urutkan: {l} (naik)</option>, <option key={k + 'd'} value={`${k}:desc`}>Urutkan: {l} (turun)</option>])}
@@ -63,7 +65,7 @@ export function OrmasPage() {
   );
 }
 
-const KEYS = ['nama_ormas', 'kategori_id', 'bentuk', 'bidang_kegiatan', 'kemantren', 'validasi', 'nama_ketua', 'sekretaris', 'bendahara', 'nomor_whatsapp_ketua', 'telepon_ormas', 'email_ormas', 'alamat', 'legal_status', 'legal_jenis', 'nomor_sk', 'legal_tahun', 'legal_berlaku_sd', 'skto_nomor', 'skto_tahun', 'skto_berlaku_sd', 'status_dokumen', 'status_operasional', 'status_publikasi', 'catatan_verifikasi', ...ANGGOTA_KEYS, 'link_dokumentasi', 'link_instagram', 'link_youtube', 'link_tiktok', 'cp_bagian'];
+const KEYS = ['nama_ormas', 'kategori_id', 'bentuk', 'bidang_kegiatan', 'kemantren', 'validasi', 'nama_ketua', 'sekretaris', 'bendahara', 'nomor_whatsapp_ketua', 'telepon_ormas', 'email_ormas', 'alamat', 'legal_status', 'legal_jenis', 'nomor_sk', 'legal_tahun', 'legal_berlaku_sd', 'skto_status', 'skto_nomor', 'skto_tahun', 'skto_berlaku_sd', 'status_dokumen', 'status_operasional', 'status_publikasi', 'catatan_verifikasi', ...ANGGOTA_KEYS, 'link_dokumentasi', 'link_instagram', 'link_youtube', 'link_tiktok', 'cp_bagian'];
 const DEFAULTS: any = { status_dokumen: 'Belum Lengkap', status_operasional: 'Aktif', status_publikasi: 'Disembunyikan' };
 
 function OrmasForm({ item, cats, meta, onClose, onSaved }: any) {
@@ -141,7 +143,8 @@ function OrmasForm({ item, cats, meta, onClose, onSaved }: any) {
             readUrl={(docId) => `/api/admin/files/${docId}`} />
         </>}
         {H('SKTO')}
-        {T('skto_nomor', 'Nomor')}{T('skto_tahun', 'Tahun', { ph: '2024', max: 4 })}<BerlakuInput id="skto_berlaku_sd" label="Berlaku s/d" value={f.skto_berlaku_sd} onChange={(v) => set('skto_berlaku_sd', v)} />
+        <SktoStatusFields f={f} set={set} />
+        {String(f.skto_status ?? '') === 'ya' && !files.skto && !docs.some((d) => d.jenis_dokumen === 'skto') && <p className="note-warn md:col-span-2 !text-xs"><b>Sudah Memiliki — Perlu Diunggah oleh ormas.</b> Admin tidak wajib mengunggah PDF. Bila admin mengunggah, berkas langsung terverifikasi; bila diunggah ormas, tetap menunggu verifikasi admin.</p>}
         {H('Status')}
         <div><label className="lbl" htmlFor="sd">Status dokumen</label><select id="sd" className="inp" value={f.status_dokumen} onChange={(e) => set('status_dokumen', e.target.value)}>{DOC_STATUS.map((s) => <option key={s}>{s}</option>)}</select></div>
         <div><label className="lbl" htmlFor="so">Status operasional</label><select id="so" className="inp" value={f.status_operasional} onChange={(e) => set('status_operasional', e.target.value)}><option>Aktif</option><option>Tidak Aktif</option></select></div>

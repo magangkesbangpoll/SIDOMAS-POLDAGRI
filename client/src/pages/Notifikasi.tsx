@@ -1,6 +1,6 @@
 import { onLive } from '../live';
 import React, { useCallback, useEffect, useRef, useState } from 'react';
-import { Link, useNavigate } from 'react-router-dom';
+import { Link, useNavigate, useSearchParams } from 'react-router-dom';
 import { AlertTriangle, Bell, BellRing, CheckCheck, Smartphone } from 'lucide-react';
 import { api } from '../api';
 import { Empty, ErrorBox, Skeleton, fmtDate, tglIndo, useFetch, useToast } from '../ui';
@@ -127,7 +127,9 @@ export function NotifPage() {
 
 // ---------- Halaman Dokumen Kedaluwarsa ----------
 export function ExpiredPage() {
-  const nav = useNavigate(); const [hari, setHari] = useState(90); const [jenis, setJenis] = useState('');
+  const nav = useNavigate(); const [sp] = useSearchParams();
+  const [hari, setHari] = useState(90); const [jenis, setJenis] = useState(sp.get('jenis') || '');
+  useEffect(() => { const j = sp.get('jenis'); if (j) setJenis(j); }, [sp]);
   const { data, loading, error, reload } = useFetch<any>(`/admin/kedaluwarsa?hari=${hari}`);
   const rows = (data?.items || []).filter((i: any) => !jenis || i.jenis === jenis);
   const sudah = rows.filter((i: any) => i.hari < 0), segera = rows.filter((i: any) => i.hari >= 0);

@@ -2,11 +2,11 @@ import React, { useState } from 'react';
 import { Link } from 'react-router-dom';
 import { CheckCircle2, Copy, Download, Send } from 'lucide-react';
 import { api } from '../api';
-import { ADART, COMPANY_PROFILE, CompanyProfileGuide, DOK_UTAMA, DOKUMENTASI, KEMANTREN, LEGAL_NAME, LegalStatusFields, LinkInputs, TemplateWajib, TEMPLATE_LAP, docAccept, docTypeOk, fmtSize, useFetch, useToast } from '../ui';
+import { ADART, COMPANY_PROFILE, CompanyProfileGuide, DOK_UTAMA, DOKUMENTASI, KEMANTREN, LEGAL_NAME, LegalStatusFields, LinkInputs, SktoStatusFields, TemplateWajib, TEMPLATE_LAP, docAccept, docTypeOk, fmtSize, useFetch, useToast } from '../ui';
 
 const BENTUK = ['YAYASAN', 'PERKUMPULAN', 'LEMBAGA', 'PAGUYUBAN', 'LAINNYA'];
 const MEM: [string, string][] = [['anggota_total', 'Total anggota'], ['anggota_perempuan', 'Anggota perempuan'], ['anggota_lansia', 'Anggota lansia'], ['anggota_disabilitas', 'Anggota disabilitas']];
-const KEYS = ['bidang_kegiatan', 'kemantren', 'nama_ketua', 'sekretaris', 'bendahara', 'nomor_whatsapp_ketua', 'telepon_ormas', 'email_ormas', 'alamat', 'legal_status', 'legal_jenis', 'nomor_sk', 'legal_tahun', 'legal_berlaku_sd', ...MEM.map(([k]) => k), 'link_dokumentasi', 'link_instagram', 'link_youtube', 'link_tiktok'];
+const KEYS = ['bidang_kegiatan', 'kemantren', 'nama_ketua', 'sekretaris', 'bendahara', 'nomor_whatsapp_ketua', 'telepon_ormas', 'email_ormas', 'alamat', 'legal_status', 'legal_jenis', 'nomor_sk', 'legal_tahun', 'legal_berlaku_sd', 'skto_status', 'skto_nomor', 'skto_tahun', 'skto_berlaku_sd', ...MEM.map(([k]) => k), 'link_dokumentasi', 'link_instagram', 'link_youtube', 'link_tiktok'];
 const Tag = ({ wajib }: { wajib: boolean }) => <span className={`chip ml-2 align-middle !text-[10px] uppercase ${wajib ? 'text-bad' : 'text-muted'}`}>{wajib ? 'Wajib diisi' : 'Opsional'}</span>;
 
 // Pendaftaran ormas baru (publik). Label "Wajib diisi" atau "Opsional" ditampilkan di judul tiap kategori.
@@ -60,6 +60,7 @@ export function Daftar() {
     const kurang = DOK_UTAMA.filter(([j]) => !files[j]);
     if (kurang.length) return toast('Dokumen wajib belum diunggah: ' + kurang.map(([, l]) => l).join(', '), false);
     if (String(f.legal_status ?? '').trim().toLowerCase() === 'ya' && !files.legal) return toast(`PDF ${LEGAL_NAME} wajib diunggah karena status "Ya, sudah memiliki"`, false);
+    if (String(f.skto_status ?? '').trim().toLowerCase() === 'ya' && !files.skto) return toast('PDF SKTO wajib diunggah karena status "Ya, sudah memiliki"', false);
     const tot = +f.anggota_total; if (['anggota_perempuan', 'anggota_lansia', 'anggota_disabilitas'].some((k) => +f[k] > tot)) return toast('Jumlah perempuan, lansia, dan disabilitas tidak boleh lebih besar dari total anggota', false);
     setBusy(true);
     const fd = new FormData(); fd.append('nama_ormas', String(f.nama_ormas ?? '').trim()); fd.append('kategori_nama', kat); fd.append('bentuk', bentuk);
@@ -193,6 +194,17 @@ export function Daftar() {
             {String(f.legal_status ?? '').trim().toLowerCase() === 'ya' && <div className="md:col-span-4">
               {FileBox('legal', 'Salinan Badan Hukum / Legal Standing (PDF)')}
               <p className="mt-1 text-xs text-muted">Wajib diunggah karena Anda memilih <b>Ya, sudah memiliki</b>. Berkas ini menjadi PDF {LEGAL_NAME} dan diperiksa admin.</p>
+            </div>}
+          </div>
+        </section>
+
+        <section className="pub-group md:col-span-2">
+          {H('SKTO', true)}
+          <div className="grid gap-3 sm:grid-cols-2 md:grid-cols-4">
+            <SktoStatusFields f={f} set={set} />
+            {String(f.skto_status ?? '').trim().toLowerCase() === 'ya' && <div className="md:col-span-4">
+              {FileBox('skto', 'SKTO (PDF)')}
+              <p className="mt-1 text-xs text-muted">Wajib diunggah karena Anda memilih <b>Ya, sudah memiliki</b>. Berkas ini menjadi PDF SKTO dan diperiksa admin.</p>
             </div>}
           </div>
         </section>
